@@ -4,7 +4,8 @@ A PostgreSQL driver for Go, written from the protocol up. Pure Go, standard
 library only: no pgx, no pglogrepl. `go.mod` requires nothing. `caduceus` itself does
 not use `database/sql`; package `caduceus/stdlib` is its driver for code that does.
 Package `caduceus/mysql` is a MySQL and MariaDB driver built the same way; see
-[MySQL and MariaDB](#mysql-and-mariadb).
+[MySQL and MariaDB](#mysql-and-mariadb). Package `caduceus/mssql` is one for
+SQL Server and Azure SQL; see [SQL Server](#sql-server).
 
 ```go
 import "github.com/gsoultan/caduceus"
@@ -575,6 +576,74 @@ row.
 MYSQL_DSN='root:root@tcp(127.0.0.1:3306)/app?tls=false' go test -run='^$' -bench=MySQL ./benchmarks
 ```
 
+## SQL Server
+
+Package `caduceus/mssql` is a Microsoft SQL Server and Azure SQL driver built
+the same way: TDS 7.4 from the protocol up, standard library only, in the same
+module, so it adds nothing to `go.mod`. `caduceus/mssql/stdlib` is its
+`database/sql` driver, registered as `caduceus-sqlserver`.
+
+```go
+import "github.com/gsoultan/caduceus/mssql"
+
+conn, err := mssql.Connect(ctx, "sqlserver://app:secret@db:1433?database=shop&encrypt=true")
+if err != nil {
+	return err
+}
+defer conn.Close(ctx)
+
+var name string
+err = conn.QueryRow(ctx, "SELECT name FROM users WHERE id = @p1", 42).Scan(&name)
+```
+
+| | |
+| :--- | :--- |
+| **Connect** | go-mssqldb's `sqlserver://` URL and the ADO.NET `server=host,1433;user id=…;password=…` form, so a program can switch drivers without rewriting its configuration. SQL Server logins. `encrypt=true` puts the whole connection under TLS, `false` (the default) the login alone, so the password never crosses the network in the clear, and `disable` nothing; the server's certificate is verified, even for the login alone, unless `TrustServerCertificate=true`, as a self-signed one needs, and `Config.TLS` takes any `*tls.Config`. TLS rides inside the PRELOGIN packets as the protocol has it. The packet size asked for is 32,767, which saves a header and a read for every 4 KiB of a large result. A named instance needs its port: the driver does not ask the browser service |
+| **Query** | `Exec`, `Query`, `QueryRow`; arguments are `@p1`, `@p2` and so on, or `mssql.NamedArg` (`sql.Named` through database/sql). Without arguments, one SQL batch. With them, the statement is prepared with `sp_prepexec`, which runs it in the same round trip, and kept in an LRU cache of 256, so every later run is `sp_execute` on the handle: the SQL text not sent again, the arguments bound by the server and never interpolated. go-mssqldb sends `sp_executesql` with the text every time. A statement the cache lets go of is unprepared at the head of the next RPC, at no round trip of its own; one the server has dropped is prepared again and run once more. `statementCacheCapacity=-1` keeps nothing and runs `sp_executesql`. The column descriptions the server repeats with every execution are compared, not parsed again |
+| **Types** | every type: the integers, `bit`, `real` and `float`, `decimal` and `numeric` to 38 digits, `money`, `date`, `time`, `datetime`, `smalldatetime`, `datetime2`, `datetimeoffset`, `char`, `varchar`, `nchar`, `nvarchar`, `text`, `ntext`, `binary`, `varbinary`, `image`, the `(max)` types in chunks, `uniqueidentifier`, `xml` and `sql_variant`. `varchar` in a code page 1252 collation, the default, or a `_UTF8` one is read as text; another code page is refused rather than misread. Arguments: the Go integers (`bigint`, an `int32` as `int`, a `uint64` beyond `int64` as `decimal(20,0)`), floats, `bool`, `string` (`nvarchar(4000)` or `nvarchar(max)`), `[]byte`, `time.Time` (`datetime2(7)`, wall time in `Config.Location`), `nil`, any `driver.Valuer`, pointers, and types defined over a basic kind |
+| **Results** | `Scan` into the integers, floats, `string`, `[]byte`, `sql.RawBytes`, `bool`, `time.Time`, `any`, the `sql.Null` types, any `sql.Scanner`, a pointer to any of those for NULL, and types defined over a basic kind. Reading a row allocates nothing but the strings and byte slices the caller asks for. `NextResultSet` for a batch that returns several results. An error in the middle of the rows is `Err`'s |
+| **Transactions** | `Begin`, `BeginTx` with an isolation level, `SNAPSHOT` among them; the level outlives a transaction in SQL Server, so it is set back to `READ COMMITTED` in the same round trip as the `COMMIT`. The `BEGIN TRANSACTION` goes at the head of the transaction's first statement when that is a batch, costing no round trip; an RPC cannot carry it and is preceded by it. A first statement that does not compile leaves the transaction to begin with the next. A transaction that runs nothing sends nothing. `Rollback` is safe to defer, and quiet for a transaction the server already aborted |
+| **Cancellation** | a context's deadline is the socket's, and cancelling the context interrupts the socket; the connection, mid-reply, is then closed. A context that cannot be cancelled costs nothing |
+| **Pooling** | `ResetSession` has the server reset the session, as `sp_reset_connection` does, on the next request's first packet, at no round trip; the reset unprepares the session's statements, so the cache empties to match. `Busy`, `InTransaction` and `IsClosed` say whether a connection can be handed to the next caller. `Config.Copy` for a pool that parses once |
+| **database/sql** | `sql.Open("caduceus-sqlserver", dsn)` or `sql.OpenDB(stdlib.NewConnector(config))`, with `driver.RowsColumnScanner`, so a value is decoded into its destination without a `driver.Value` in between. The session is reset whenever database/sql hands the connection to a new caller. `sql.Conn.Raw` gives the `*mssql.Conn` |
+| **Errors** | `*mssql.Error` with the error number, state and severity, and constants for the numbers callers branch on, such as `ErrNumDuplicateKey` and `ErrNumDeadlock`; classify by number, never by message |
+| **Bounded** | a value is held to `maxValueSize` (256 MiB), a `(max)` value's chunks included, so a hostile server cannot make the driver allocate without limit; the reply parser and the connection string are fuzzed |
+
+Not yet: Windows and Azure AD logins, named instances through the browser
+service, bulk copy, table-valued parameters, MARS, Always Encrypted, and
+`varchar` in code pages other than 1252 and UTF-8.
+
+### Performance against go-mssqldb
+
+The same rules: one connection, one caller, `database/sql` held to one
+connection. go-mssqldb v1.12 runs twice: as most programs use it, `db.Query`
+with arguments, which it sends as `sp_executesql` every time, and through a
+statement prepared once with `db.Prepare`. Medians of three 3-second runs
+against SQL Server 2022 in a container over loopback TCP, the login encrypted
+and the rest not, on the 4-vCPU 2.1 GHz Xeon, Go 1.27.4, the database at
+`DELAYED_DURABILITY = FORCED` so that the log's fsync per commit does not drown
+the drivers' difference. Each cell is wall time · client CPU · allocations.
+
+| Workload | caduceus | database/sql + caduceus | go-mssqldb | go-mssqldb, prepared |
+| :--- | ---: | ---: | ---: | ---: |
+| QueryRow by primary key, one argument | **227 µs** · 49.8 µs · 2 | 246 µs · 53.8 µs · 13 | 302 µs · 114 µs · 99 | 297 µs · 112 µs · 99 |
+| 10 rows, one argument | **228 µs** · 50.4 µs · 11 | 270 µs · 60.2 µs · 20 | 379 µs · 150 µs · 161 | 376 µs · 151 µs · 161 |
+| 1,000 rows, a batch | **813 µs** · 330 µs · 1,001 | 1017 µs · 494 µs · 1,006 | 1485 µs · 1556 µs · 7,799 | 1538 µs · 1603 µs · 7,799 |
+| 1,000 rows, one argument | **870 µs** · 342 µs · 1,001 | 1031 µs · 499 µs · 1,010 | 1699 µs · 1778 µs · 7,837 | 1717 µs · 1794 µs · 7,837 |
+| UPDATE by primary key, two arguments | **239 µs** · 48.8 µs · 2 | 303 µs · 57.1 µs · 7 | 346 µs · 118 µs · 75 | 356 µs · 120 µs · 75 |
+| BEGIN, SELECT, UPDATE, COMMIT | **898 µs** · 194 µs · 6 | 1078 µs · 336 µs · 32 | 1193 µs · 466 µs · 208 | 1266 µs · 505 µs · 219 |
+
+The rows are `SELECT id, name, created, amount`: an `int`, an `nvarchar`, a
+`datetime2(6)` and a `float`. Reading 1,000 of them, go-mssqldb spends more
+client CPU than the whole query takes caduceus end to end. Through
+database/sql, every statement after a reset is prepared afresh with
+`sp_prepexec`, still one round trip, so the gap there is the client's work.
+
+```bash
+MSSQL_DSN='sqlserver://sa:…@127.0.0.1:1433?database=bench&encrypt=false&TrustServerCertificate=true' \
+  go test -run='^$' -bench=MSSQL ./benchmarks
+```
+
 ## Packages
 
 | Package | Contents |
@@ -586,6 +655,8 @@ MYSQL_DSN='root:root@tcp(127.0.0.1:3306)/app?tls=false' go test -run='^$' -bench
 | `caduceus/stdlib` | the `database/sql` driver, registered as `caduceus` |
 | `caduceus/mysql` | MySQL and MariaDB: `Conn`, `Rows`, `Row`, `Tx`, `Config` and `ParseConfig`, the client/server protocol, its logins, and both result protocols |
 | `caduceus/mysql/stdlib` | the `database/sql` driver for MySQL and MariaDB, registered as `caduceus-mysql` |
+| `caduceus/mssql` | SQL Server and Azure SQL: `Conn`, `Rows`, `Row`, `Tx`, `Config` and `ParseConfig`, TDS 7.4, its TLS and login, and every data type |
+| `caduceus/mssql/stdlib` | the `database/sql` driver for SQL Server, registered as `caduceus-sqlserver` |
 | `caduceus/gss` | Kerberos login, `wire.Config.NewGSS = gss.New`, and GSSAPI encryption with `gssencmode`; a module of its own, on gokrb5, so that only a program that asks for Kerberos downloads it |
 
 ## Testing
@@ -594,6 +665,7 @@ MYSQL_DSN='root:root@tcp(127.0.0.1:3306)/app?tls=false' go test -run='^$' -bench
 go test -race ./...                                   # no database needed
 DATABASE_URL='postgres://…' go test -race ./...       # adds the live tests
 MYSQL_URL='mysql://root:…@127.0.0.1:3306/app' go test -race ./mysql/...  # MySQL or MariaDB
+MSSQL_URL='sqlserver://sa:…@127.0.0.1:1433?TrustServerCertificate=true' go test -race ./mssql/...  # SQL Server
 ```
 
 Two more variables add tests that need more than one server. `POOLER_URL`
