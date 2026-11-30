@@ -3,6 +3,8 @@
 A PostgreSQL driver for Go, written from the protocol up. Pure Go, standard
 library only: no pgx, no pglogrepl. `go.mod` requires nothing. `caduceus` itself does
 not use `database/sql`; package `caduceus/stdlib` is its driver for code that does.
+Package `caduceus/mysql` is a MySQL and MariaDB driver built the same way; see
+[MySQL and MariaDB](#mysql-and-mariadb).
 
 ```go
 import "github.com/gsoultan/caduceus"
@@ -504,6 +506,75 @@ DATABASE_URL='postgres://…' CADUCEUS_BENCH_1M=1 go test -run='^$' -bench=Milli
 The benchmarks are a module of their own, so pgx, pglogrepl and lib/pq never
 reach an application that imports caduceus.
 
+## MySQL and MariaDB
+
+Package `caduceus/mysql` is a MySQL and MariaDB driver built the same way:
+from the protocol up, standard library only, in the same module, so it adds
+nothing to `go.mod`. `caduceus/mysql/stdlib` is its `database/sql` driver,
+registered as `caduceus-mysql`.
+
+```go
+import "github.com/gsoultan/caduceus/mysql"
+
+conn, err := mysql.Connect(ctx, "mysql://app:secret@db:3306/app?tls=verify-full")
+if err != nil {
+	return err
+}
+defer conn.Close(ctx)
+
+var name string
+err = conn.QueryRow(ctx, "SELECT name FROM users WHERE id = ?", 42).Scan(&name)
+```
+
+| | |
+| :--- | :--- |
+| **Connect** | `mysql://` and `mariadb://` URLs, and go-sql-driver/mysql's DSN form (`user:pass@tcp(host:3306)/db?…`, `unix(/path)`), so a program can switch drivers without rewriting its configuration; go-sql-driver parameters that mean nothing here, such as `parseTime`, are accepted and ignored, and any parameter the driver does not know is a session variable, set once after login. TLS by `tls` = `disable`, `preferred` (the default, as for the MySQL clients), `required`, `verify-ca` or `verify-full`, or any `*tls.Config`. `caching_sha2_password` (MySQL 8's default) with its fast path and its full login: the password over TLS or a Unix socket, or RSA-encrypted with `ServerPublicKey` or, when `allowPublicKeyRetrieval` says so, a key the server is asked for. `mysql_native_password` (MariaDB's default), `sha256_password`, and `mysql_clear_password` only when allowed and only over TLS. Auth switch requests are followed. A connection string that does not parse never quotes its password in the error |
+| **Query** | `Exec`, `Query`, `QueryRow`. Without arguments, one `COM_QUERY` in the text protocol. With arguments, the statement is prepared once per connection and kept in an LRU cache of 256, so every later run is one `COM_STMT_EXECUTE`: one round trip, the arguments bound by the server and never interpolated, rows in the binary protocol. go-sql-driver, by default, prepares, executes and closes on every call. A statement the server has dropped behind the cache's back, as `COM_RESET_CONNECTION` does, is prepared again and run once more. `statementCacheCapacity=-1` keeps nothing, for a proxy that may route every statement elsewhere. The column descriptions the server repeats with every execution are compared, not parsed again |
+| **Results** | `Scan` into the integers, floats, `string`, `[]byte`, `sql.RawBytes`, `bool`, `time.Time`, `time.Duration` (for `TIME`), `any`, the `sql.Null` types, any `sql.Scanner`, a pointer to any of those for NULL, and types defined over a basic kind. Reading a row allocates nothing but the strings and byte slices the caller asks for. `NextResultSet` for a `CALL` that returns several results. `Columns` describe type, flags, collation, length and decimals; `RawValues` gives the bytes as they came |
+| **Transactions** | `Begin`, `BeginTx` with an isolation level and `READ ONLY`. The `START TRANSACTION` goes out in the same write as the transaction's first statement, so beginning costs no round trip, and a transaction that runs nothing sends nothing. `Begin` on a connection with a transaction open is refused: a second `START TRANSACTION` would commit the first. `Rollback` is safe to defer |
+| **Cancellation** | a context's deadline is the socket's, and cancelling the context interrupts the socket; the connection, mid-reply, is then closed. A context that cannot be cancelled costs nothing |
+| **Pooling** | `ResetSession` runs `COM_RESET_CONNECTION` and empties the statement cache to match; `Busy`, `InTransaction` and `IsClosed` say whether a connection can be handed to the next caller. `Config.Copy` for a pool that parses once |
+| **database/sql** | `sql.Open("caduceus-mysql", dsn)` or `sql.OpenDB(stdlib.NewConnector(config))`. From Go 1.27 the driver implements `driver.RowsColumnScanner`, so database/sql hands each destination to the driver, which decodes into it directly instead of boxing every value into a `driver.Value`: a row of an int, a string, a time and a float costs one allocation, the string, where it costs nearly five through go-sql-driver. `sql.Conn.Raw` gives the `*mysql.Conn` |
+| **Errors** | `*mysql.Error` with the error code and SQLSTATE, and constants for the codes callers branch on, such as `ErrCodeDuplicateEntry` and `ErrCodeDeadlock`; classify by code, never by message |
+| **Bounded** | a packet is held to `maxAllowedPacket` (64 MiB) and a result to 65,535 columns, so a hostile server cannot make the driver allocate without limit; every parser of what comes off the network is fuzzed |
+
+Not yet: `LOAD DATA LOCAL INFILE` (refused, and not offered to the server),
+compression, server-side cursors, and the `client_ed25519`, PAM and GSSAPI
+login plugins.
+
+### Performance against go-sql-driver/mysql
+
+The same rules as above: one connection, one caller, `database/sql` held to one
+connection. go-sql-driver/mysql v1.10 runs twice, as configured by default and
+with `interpolateParams=true`, its fastest mode, where it formats the
+arguments into the SQL text client-side; caduceus never interpolates. Medians
+of three 3-second runs against MySQL 8.4 over loopback TCP without TLS, on the
+4-vCPU 2.1 GHz Xeon, Go 1.27.4, the server writing its log without an fsync
+per commit so that the disk does not drown the drivers' difference. Each cell
+is wall time · client CPU · allocations.
+
+| Workload | caduceus | database/sql + caduceus | go-sql-driver | go-sql-driver, interpolateParams |
+| :--- | ---: | ---: | ---: | ---: |
+| QueryRow by primary key, one argument | **107 µs** · 42.6 µs · 2 | 115 µs · 47.9 µs · 9 | 250 µs · 96.5 µs · 28 | 134 µs · 52.7 µs · 26 |
+| 10 rows, one argument | 132 µs · 50.3 µs · 11 | **128 µs** · 52.1 µs · 17 | 285 µs · 105 µs · 62 | 156 µs · 59.6 µs · 60 |
+| 1,000 rows, text | 911 µs · 268 µs · 1,015 | **907 µs** · 472 µs · 1,020 | 1034 µs · 745 µs · 4,763 | 1093 µs · 787 µs · 4,763 |
+| 1,000 rows, binary | **605 µs** · 203 µs · 1,001 | 692 µs · 399 µs · 1,007 | 1023 µs · 659 µs · 4,767 | 1245 µs · 867 µs · 4,765 |
+| UPDATE by primary key, two arguments | **131 µs** · 45.5 µs · 1 | 139 µs · 49.1 µs · 4 | 291 µs · 101 µs · 13 | 151 µs · 51.9 µs · 11 |
+| BEGIN, SELECT, UPDATE, COMMIT | **408 µs** · 154 µs · 6 | 516 µs · 278 µs · 28 | 879 µs · 397 µs · 48 | 595 µs · 295 µs · 43 |
+
+The rows are `SELECT id, name, created, amount`: an `INT`, a `VARCHAR`, a
+`DATETIME(6)` and a `DOUBLE`. "Text" has no arguments, so every driver reads
+it in the text protocol; "binary" has one, and is read in the binary protocol
+by caduceus and default go-sql-driver, and in text by go-sql-driver
+interpolating. The transaction is a read and an update between `BEGIN` and
+`COMMIT`. MariaDB 11.8 gives the same picture: caduceus, called directly or
+through database/sql, ahead of go-sql-driver in both configurations on every
+row.
+
+```bash
+MYSQL_DSN='root:root@tcp(127.0.0.1:3306)/app?tls=false' go test -run='^$' -bench=MySQL ./benchmarks
+```
+
 ## Packages
 
 | Package | Contents |
@@ -513,6 +584,8 @@ reach an application that imports caduceus.
 | `caduceus/codec` | Go values to and from PostgreSQL's text and binary formats |
 | `caduceus/replication` | logical replication: pgoutput decoding, stream messages, LSNs |
 | `caduceus/stdlib` | the `database/sql` driver, registered as `caduceus` |
+| `caduceus/mysql` | MySQL and MariaDB: `Conn`, `Rows`, `Row`, `Tx`, `Config` and `ParseConfig`, the client/server protocol, its logins, and both result protocols |
+| `caduceus/mysql/stdlib` | the `database/sql` driver for MySQL and MariaDB, registered as `caduceus-mysql` |
 | `caduceus/gss` | Kerberos login, `wire.Config.NewGSS = gss.New`, and GSSAPI encryption with `gssencmode`; a module of its own, on gokrb5, so that only a program that asks for Kerberos downloads it |
 
 ## Testing
@@ -520,6 +593,7 @@ reach an application that imports caduceus.
 ```bash
 go test -race ./...                                   # no database needed
 DATABASE_URL='postgres://…' go test -race ./...       # adds the live tests
+MYSQL_URL='mysql://root:…@127.0.0.1:3306/app' go test -race ./mysql/...  # MySQL or MariaDB
 ```
 
 Two more variables add tests that need more than one server. `POOLER_URL`

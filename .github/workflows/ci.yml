@@ -72,6 +72,9 @@ jobs:
           - ./replication FuzzDecode
           - ./wire FuzzParseBackendMessages
           - ./wire FuzzParseConfig
+          - ./mysql FuzzParseConfig
+          - ./mysql FuzzParseHandshake
+          - ./mysql FuzzParseRow
     steps:
       - uses: actions/checkout@v5
       - uses: actions/setup-go@v6
@@ -120,3 +123,34 @@ jobs:
       # to seconds; the numbers in the README come from 3-second runs.
       - name: Benchmarks against pgx, database/sql and lib/pq
         run: cd benchmarks && go test -run='^$' -bench=. -benchtime=100x ./...
+
+  live-mysql:
+    name: Against ${{ matrix.image }}
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        image: ['mysql:8.0', 'mysql:8.4', 'mariadb:10.11', 'mariadb:11']
+    services:
+      mysql:
+        image: ${{ matrix.image }}
+        env:
+          MYSQL_ROOT_PASSWORD: root
+          MYSQL_DATABASE: app
+          MARIADB_ROOT_PASSWORD: root
+          MARIADB_DATABASE: app
+        ports: ['3306:3306']
+        options: >-
+          --health-cmd "mysqladmin ping -h 127.0.0.1 -proot || mariadb-admin ping -h 127.0.0.1 -proot"
+          --health-interval 2s --health-timeout 5s --health-retries 40
+    env:
+      MYSQL_URL: mysql://root:root@127.0.0.1:3306/app
+      MYSQL_DSN: root:root@tcp(127.0.0.1:3306)/app?tls=false
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-go@v6
+        with:
+          go-version: ${{ env.GO_VERSION }}
+      - run: go test -race -count=1 ./mysql/...
+      - name: Benchmarks against go-sql-driver/mysql
+        run: cd benchmarks && go test -run='^$' -bench=MySQL -benchtime=100x ./...
