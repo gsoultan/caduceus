@@ -74,10 +74,18 @@ func (w *watcher) finish(conn net.Conn) {
 }
 
 // err is the context's error if the exchange is being watched and the context
-// is done.
+// is done, or its deadline has passed.
 func (w *watcher) err() error {
 	if w.ctx == nil {
 		return nil
 	}
-	return w.ctx.Err()
+	if err := w.ctx.Err(); err != nil {
+		return err
+	}
+	// The socket's deadline is the context's, and can pass a moment before
+	// the context sees its own.
+	if d, ok := w.ctx.Deadline(); ok && !time.Now().Before(d) {
+		return context.DeadlineExceeded
+	}
+	return nil
 }
