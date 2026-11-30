@@ -77,6 +77,9 @@ jobs:
           - ./mysql FuzzParseRow
           - ./mssql FuzzParseConfig
           - ./mssql FuzzReadReply
+          - ./clickhouse FuzzParseConfig
+          - ./clickhouse FuzzParseType
+          - ./clickhouse FuzzReadReply
     steps:
       - uses: actions/checkout@v5
       - uses: actions/setup-go@v6
@@ -187,3 +190,33 @@ jobs:
       - run: go test -race -count=1 ./mssql/...
       - name: Benchmarks against go-mssqldb
         run: cd benchmarks && go test -run='^$' -bench=MSSQL -benchtime=100x ./...
+
+  live-clickhouse:
+    name: Against ClickHouse ${{ matrix.version }}
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        version: ['24.8', '25.8']
+    services:
+      clickhouse:
+        image: clickhouse/clickhouse-server:${{ matrix.version }}
+        env:
+          CLICKHOUSE_USER: default
+          CLICKHOUSE_PASSWORD: clickhouse
+        ports: ['9000:9000']
+        options: >-
+          --ulimit nofile=262144:262144
+          --health-cmd "clickhouse-client --password clickhouse -q 'SELECT 1'"
+          --health-interval 2s --health-timeout 5s --health-retries 40
+    env:
+      CLICKHOUSE_URL: clickhouse://default:clickhouse@127.0.0.1:9000/default
+      CLICKHOUSE_DSN: clickhouse://default:clickhouse@127.0.0.1:9000/default
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-go@v6
+        with:
+          go-version: ${{ env.GO_VERSION }}
+      - run: go test -race -count=1 ./clickhouse/...
+      - name: Benchmarks against clickhouse-go
+        run: cd benchmarks && go test -run='^$' -bench=ClickHouse -benchtime=100x ./...
