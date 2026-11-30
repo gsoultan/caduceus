@@ -1,0 +1,113 @@
+// Copyright (c) 2026 Gembit Soultan Shirazi <gembit.soultan@gmail.com>. All rights reserved.
+
+package mysql
+
+import (
+	"context"
+	"net"
+	"sync/atomic"
+	"time"
+)
+
+// Conn is one connection to a MySQL or MariaDB server.
+//
+// A Conn belongs to one goroutine at a time. It has no lock: a pool hands it to
+// one caller, and an application that shares one between goroutines must
+// serialise them itself.
+type Conn struct {
+	netConn net.Conn
+	config  *Config
+
+	// rbuf holds what has been read and not yet consumed, rbuf[r:w]. A packet
+	// returned by readPacket is a slice of it, valid until the next read.
+	rbuf []byte
+	r, w int
+	// wbuf is reused for every command written.
+	wbuf []byte
+	// seq is the sequence id the next packet, either way, must carry.
+	seq byte
+
+	caps          uint32
+	status        uint16
+	connectionID  uint32
+	serverVersion string
+	mariaDB       bool
+	location      *time.Location
+	maxPacket     int
+
+	cache *statementCache
+	// open is set while a result is being read: rows not read to the end.
+	open bool
+	// retry is set when a statement failed because the server had dropped
+	// it, so that it is prepared again and run once more.
+	retry bool
+	// prefix holds whole packets to go out ahead of the next command; see send.
+	prefix []byte
+	// binder is reused to write every COM_STMT_EXECUTE's arguments.
+	binder binder
+	// begin is the BEGIN of a transaction that waits to go out ahead of its
+	// first statement; see Begin.
+	begin string
+	// isolation is the SET TRANSACTION that goes out ahead of begin.
+	isolation string
+	// watcher is the context of the exchange in progress, if it can be
+	// cancelled; see watch.
+	watcher watcher
+
+	closed atomic.Bool
+}
+
+// ConnectionID is the server's id for this connection, which KILL takes.
+func (c *Conn) ConnectionID() uint32 { return c.connectionID }
+
+// ServerVersion is the version the server announced, such as "8.4.3" or
+// "11.4.2-MariaDB".
+func (c *Conn) ServerVersion() string { return c.serverVersion }
+
+// MariaDB reports whether the server is MariaDB.
+func (c *Conn) MariaDB() bool { return c.mariaDB }
+
+// Config is the configuration the connection was opened with.
+func (c *Conn) Config() *Config { return c.config }
+
+// IsClosed reports whether the connection is closed or broken.
+func (c *Conn) IsClosed() bool { return c.closed.Load() }
+
+// Busy reports whether a result is open: rows not read to the end or closed.
+// A busy connection must not be handed to anyone else.
+func (c *Conn) Busy() bool { return c.open }
+
+// InTransaction reports whether the server, as of its last reply, has a
+// transaction open on this connection, or one begun here waits to be sent.
+func (c *Conn) InTransaction() bool { return c.begin != "" || c.status&statusInTrans != 0 }
+
+// Close sends COM_QUIT and closes the connection. It is idempotent.
+func (c *Conn) Close(ctx context.Context) error {
+	if c.closed.Swap(true) {
+		return nil
+	}
+	if !c.open {
+		deadline := time.Now().Add(time.Second)
+		if d, ok := ctx.Deadline(); ok && d.Before(deadline) {
+			deadline = d
+		}
+		_ = c.netConn.SetWriteDeadline(deadline)
+		c.seq = 0
+		_ = c.writePacket(append(c.wbuf[:4], comQuit))
+	}
+	return c.netConn.Close()
+}
+
+// fail closes a connection that can no longer be trusted, as after an I/O error
+// or a protocol violation, and returns err, or the context's error if the
+// context is what interrupted the exchange.
+func (c *Conn) fail(err error) error {
+	if !c.closed.Swap(true) {
+		_ = c.netConn.Close()
+	}
+	c.open = false
+	if ctxErr := c.watcher.err(); ctxErr != nil {
+		return ctxErr
+	}
+	return err
+}
