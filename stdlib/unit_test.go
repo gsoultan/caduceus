@@ -97,7 +97,7 @@ func TestColumnValue(t *testing.T) {
 		{"infinite timestamp", codec.Timestamp, 1, be(math.MaxInt64, 8), "infinity"},
 	}
 	for _, tt := range tests {
-		got, err := columnValue(&wire.Field{Name: tt.name, DataTypeOID: tt.oid, Format: tt.format}, tt.raw)
+		got, err := new(scratch).columnValue(&wire.Field{Name: tt.name, DataTypeOID: tt.oid, Format: tt.format}, tt.raw)
 		if err != nil {
 			t.Errorf("%s: columnValue() error = %v", tt.name, err)
 			continue
@@ -121,7 +121,7 @@ func equal(got, want driver.Value) bool {
 }
 
 func TestColumnValueNamesTheColumn(t *testing.T) {
-	_, err := columnValue(&wire.Field{Name: "n", DataTypeOID: codec.Int4, Format: 1}, []byte{1})
+	_, err := new(scratch).columnValue(&wire.Field{Name: "n", DataTypeOID: codec.Int4, Format: 1}, []byte{1})
 	if err == nil {
 		t.Fatal("columnValue() of a 1-byte int4 = nil error")
 	}
@@ -181,3 +181,39 @@ func TestRegistered(t *testing.T) {
 		t.Error("sql.Open() of a bad connection string = nil error, want the parse error up front")
 	}
 }
+
+// Each column used to cost one allocation more than the driver.Value it
+// returns: the variable it was decoded into escaped to the heap through
+// codec.Scan's any, so every int8, text or numeric column of every row was
+// allocated twice. What is left is the value itself: an int64 or a string
+// boxed into a driver.Value, and a string's bytes.
+func TestColumnValueAllocations(t *testing.T) {
+	var big [8]byte
+	binary.BigEndian.PutUint64(big[:], 1<<40)
+	tests := []struct {
+		name  string
+		field wire.Field
+		raw   []byte
+		want  float64
+	}{
+		{"int8", wire.Field{DataTypeOID: codec.Int8, Format: 1}, big[:], 1},
+		{"float8", wire.Field{DataTypeOID: codec.Float8, Format: 1}, big[:], 1},
+		{"text", wire.Field{DataTypeOID: codec.Text, Format: 1}, []byte("customer-42"), 2},
+		{"numeric", wire.Field{DataTypeOID: codec.Numeric, Format: 0}, []byte("12.50"), 2},
+	}
+	var s scratch
+	for _, tt := range tests {
+		got := testing.AllocsPerRun(200, func() {
+			if _, err := s.columnValue(&tt.field, tt.raw); err != nil {
+				t.Fatal(err)
+			}
+		})
+		if got > tt.want {
+			t.Errorf("%s: columnValue() = %v allocations, want %v", tt.name, got, tt.want)
+		}
+	}
+}
+
+// database/sql calls ScanColumn in place of Next from Go 1.27 on, which is
+// what lets a column be decoded without a driver.Value in between.
+var _ driver.RowsColumnScanner = (*rows)(nil)

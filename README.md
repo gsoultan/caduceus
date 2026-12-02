@@ -458,15 +458,22 @@ trip, its description remembered on the client. pgx's fastest such mode,
 83.0 µs, and caduceus remembering nothing, asking every time, 120 µs.
 
 database/sql over caduceus's own driver, `caduceus/stdlib`, measured the same
-way in two 2,000-iteration runs, each cell wall time · client CPU · memory
-allocated, against database/sql over pgx in the same runs: QueryRow 48–55 µs ·
-32–39 µs · 654 B against 68–76 µs · 61–73 µs · 759 B; BEGIN, INSERT, COMMIT
-148–161 µs · 127–136 µs · 653 B against 208–217 µs · 184–197 µs · 729 B. 100
-rows of four columns is level, 169–175 µs · 103–107 µs against 164–182 µs ·
-105–121 µs, and allocates more, 12.5 KiB against 8.2 KiB: database/sql takes
-every column as an interface value, and caduceus's text columns arrive there
-as strings, each a value of its own. caduceus called directly allocates 1.9
-KiB for the same rows.
+way in three 3-second runs on PostgreSQL 16.15, Go 1.27.4, each cell wall time ·
+client CPU · memory allocated, against database/sql over pgx in the same runs:
+QueryRow 44–45 µs · 30–31 µs · 703 B · 12 allocs against 61–63 µs · 53–56 µs ·
+775 B · 15; BEGIN, INSERT, COMMIT 139–144 µs · 123–128 µs · 672 B against
+203–231 µs · 187–211 µs · 740 B; 100 rows of four columns 147–155 µs ·
+79–86 µs · 2.4 KiB · 116 allocs against 176–231 µs · 119–151 µs · 8.2 KiB ·
+525. The driver implements `driver.RowsColumnScanner`, which database/sql
+uses from Go 1.27 on: a column scanned into an `int64`, `int`, `int32`,
+`float64`, `bool`, `[]byte`, `time.Time`, `string` or their `sql.Null`
+types, and a numeric into a `float64` or `int64`, is decoded straight into
+the destination, never boxed into a `driver.Value`, so the only allocation
+left in such a row is the string it returns. Any other destination,
+`sql.RawBytes` and `*any` among them, and every NULL, gets database/sql's own
+conversion of the value `Next` would have given, and a test holds the two
+paths to the same result, column type by destination type, against a real
+server. caduceus called directly allocates 1.9 KiB · 105 for the same rows.
 
 ### A million rows
 
