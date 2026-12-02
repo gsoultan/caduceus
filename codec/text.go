@@ -3,6 +3,7 @@
 package codec
 
 import (
+	"bytes"
 	"encoding/hex"
 	"fmt"
 	"math"
@@ -233,12 +234,7 @@ func formatTime(oid uint32, src []byte) (string, error) {
 		}
 		return text, nil
 	case oid == Time && len(src) == 8:
-		// 24:00:00 is a time of its own, the end of the day; the clock read
-		// it as the next day's midnight, 00:00:00.
-		if be64(src) == 24*60*60*1_000_000 {
-			return "24:00:00", nil
-		}
-		return time.Unix(0, be64(src)*1000).UTC().Format("15:04:05.999999"), nil
+		return formatTimeOfDay(be64(src)), nil
 	}
 	return "", errFormat(oid, "string")
 }
@@ -437,3 +433,16 @@ func parseWithZone(src string) (time.Time, error) {
 }
 
 func hexString(b []byte) string { return hex.EncodeToString(b) }
+
+// formatTimeOfDay renders a time's microseconds since midnight as PostgreSQL
+// does. Its range ends at 24:00:00 inclusive, which a time.Time would wrap to
+// 00:00:00.
+func formatTimeOfDay(micros int64) string {
+	seconds, fraction := micros/1_000_000, micros%1_000_000
+	b := fmt.Appendf(nil, "%02d:%02d:%02d", seconds/3600, seconds/60%60, seconds%60)
+	if fraction != 0 {
+		b = fmt.Appendf(b, ".%06d", fraction)
+		b = bytes.TrimRight(b, "0")
+	}
+	return string(b)
+}
