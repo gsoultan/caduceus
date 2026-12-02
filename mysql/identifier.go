@@ -2,7 +2,11 @@
 
 package mysql
 
-import "strings"
+import (
+	"encoding/hex"
+	"strings"
+	"unicode/utf8"
+)
 
 // QuoteIdentifier quotes a name for SQL with backticks, doubling any backtick
 // inside it. It quotes one name: QuoteIdentifier("app.users") names a table
@@ -17,7 +21,20 @@ func QuoteIdentifier(name string) string {
 // A quote is doubled rather than backslash-escaped, so the literal cannot end
 // early whether or not the session's sql_mode has NO_BACKSLASH_ESCAPES; under
 // that mode the escapes of backslashes and control characters read as written.
+//
+// A string with any byte outside ASCII is written in hex instead, as
+// _utf8mb4 X'…': under a connection character set such as GBK, SJIS or Big5,
+// a byte of it could take the backslash of an escape as the second half of a
+// character, and the backslash left over would escape the closing quote.
+// A string that is not valid UTF-8 goes as _binary, its bytes as they are.
 func QuoteLiteral(s string) string {
+	if !ascii(s) {
+		set := "_utf8mb4"
+		if !utf8.ValidString(s) {
+			set = "_binary"
+		}
+		return set + " X'" + hex.EncodeToString([]byte(s)) + "'"
+	}
 	var b strings.Builder
 	b.Grow(len(s) + 2)
 	b.WriteByte('\'')
@@ -41,4 +58,15 @@ func QuoteLiteral(s string) string {
 	}
 	b.WriteByte('\'')
 	return b.String()
+}
+
+// ascii reports whether s has no byte outside ASCII, which no character set
+// MySQL allows for a connection reads as part of a multibyte character.
+func ascii(s string) bool {
+	for i := range len(s) {
+		if s[i] >= 0x80 {
+			return false
+		}
+	}
+	return true
 }

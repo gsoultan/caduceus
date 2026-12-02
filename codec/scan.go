@@ -145,6 +145,9 @@ func asString(oid uint32, format int16, src []byte) (string, error) {
 		return strconv.FormatInt(n, 10), nil
 	}
 	if f, ok := binaryFloat(oid, src); ok {
+		if oid == Float4 {
+			return formatFloatBits(f, 32), nil
+		}
 		return formatFloat(f), nil
 	}
 	switch oid {

@@ -32,4 +32,7 @@ func errEncode(oid uint32, value any) error {
 	return fmt.Errorf("caduceus/codec: cannot encode %T as type %d", value, oid)
 }
 
+// errDuration is an interval longer than a time.Duration can hold.
+var errDuration = errors.New("caduceus/codec: the interval is too long for a time.Duration, about 292 years")
+
 var errRagged = errors.New("caduceus/codec: a multi-dimensional array must not be ragged")

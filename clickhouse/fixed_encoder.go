@@ -168,7 +168,13 @@ func (e *fixedEncoder) appendOther(v any) error {
 
 func (e *fixedEncoder) appendEnum(v any) error {
 	n, err := toInt64(v)
-	if err != nil {
+	if err == nil {
+		// A number must be one of the enum's own: 300 used to go into an
+		// Enum8 as 44, which named another value or none.
+		if _, ok := e.enum.names[n]; !ok {
+			return fmt.Errorf("clickhouse: %d is not a value of the enum", n)
+		}
+	} else {
 		_, s, serr := toBytes(v)
 		value, ok := e.enum.values[s]
 		if serr != nil || !ok {

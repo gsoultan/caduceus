@@ -3,6 +3,7 @@
 package mysql
 
 import (
+	"bytes"
 	"encoding/binary"
 	"net"
 )
@@ -85,8 +86,12 @@ func appendPacket(b []byte, cmd byte, payload string) []byte {
 	return append(b, payload...)
 }
 
-// queueClose drops a prepared statement on the server with the next command.
+// queueClose drops a prepared statement on the server with the next command,
+// once however often it is asked to.
 func (c *Conn) queueClose(id uint32) {
+	if n := len(c.prefix); n >= 9 && bytes.Equal(c.prefix[n-9:n-4], []byte{5, 0, 0, 0, comStmtClose}) && binary.LittleEndian.Uint32(c.prefix[n-4:]) == id {
+		return
+	}
 	c.prefix = append(c.prefix, 5, 0, 0, 0, comStmtClose)
 	c.prefix = binary.LittleEndian.AppendUint32(c.prefix, id)
 }
