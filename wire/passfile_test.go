@@ -13,6 +13,12 @@ import (
 // perhaps another party's, was sent the first host's password. Each host now
 // gets its own line, or none.
 func TestPasswordFilePerHost(t *testing.T) {
+	// A password in the environment counts as given and skips the file; CI
+	// runners set one.
+	for _, name := range []string{"PGPASSWORD", "PGPASSFILE"} {
+		t.Setenv(name, "")
+		os.Unsetenv(name)
+	}
 	path := filepath.Join(t.TempDir(), "pgpass")
 	lines := "primary:5432:db:u:first-secret\nreplica:5433:db:u:second-secret\n"
 	if err := os.WriteFile(path, []byte(lines), 0o600); err != nil {

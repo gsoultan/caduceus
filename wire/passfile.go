@@ -6,6 +6,7 @@ import (
 	"bufio"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 )
@@ -15,7 +16,9 @@ import (
 //
 // Like libpq, it ignores a file that anyone but its owner can read: a password
 // file the whole host can read is not a secret, and using it would make that
-// someone else's problem later.
+// someone else's problem later. On Windows, where Go reports every file as
+// mode 0666, the check is skipped as libpq skips it: it used to refuse every
+// password file there, so none was ever read.
 func passwordFromFile(path string, c *Config) string {
 	if path == "" {
 		home, err := os.UserHomeDir()
@@ -25,7 +28,7 @@ func passwordFromFile(path string, c *Config) string {
 		path = filepath.Join(home, ".pgpass")
 	}
 	info, err := os.Stat(path)
-	if err != nil || !info.Mode().IsRegular() || info.Mode().Perm()&0o077 != 0 {
+	if err != nil || !info.Mode().IsRegular() || readableByOthers(info.Mode()) {
 		return ""
 	}
 	file, err := os.Open(path)
@@ -80,4 +83,10 @@ func passLineMatches(fields, want []string) bool {
 		}
 	}
 	return true
+}
+
+// readableByOthers reports whether a password file's mode lets anyone but its
+// owner at it. Windows has no such bits to read.
+func readableByOthers(mode os.FileMode) bool {
+	return runtime.GOOS != "windows" && mode.Perm()&0o077 != 0
 }
