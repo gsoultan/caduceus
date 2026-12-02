@@ -76,3 +76,40 @@ func TestLiveAppendNilPointers(t *testing.T) {
 		t.Fatalf("the row: %d, %v", isNull, err)
 	}
 }
+
+// A number appended to an Enum column was cut to the enum's width whatever
+// it was: 300 went into an Enum8 as 44, a value the enum names otherwise or
+// not at all. A number the enum does not have is now refused.
+func TestLiveEnumRefusesAValueItDoesNotHave(t *testing.T) {
+	c := connect(t)
+	ctx := t.Context()
+	exec(t, c, "CREATE OR REPLACE TABLE caduceus_enum (e Enum8('a' = 1, 'b' = 44)) ENGINE = Memory")
+	t.Cleanup(func() { _, _ = c.Exec(context.Background(), "DROP TABLE IF EXISTS caduceus_enum") })
+	b, err := c.PrepareBatch(ctx, "INSERT INTO caduceus_enum")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := b.Append(300); err == nil {
+		t.Error("300 was taken for an Enum8")
+	}
+	if err := b.Append(1); err != nil {
+		t.Fatal(err)
+	}
+	if err := b.Append("b"); err != nil {
+		t.Fatal(err)
+	}
+	if r, err := b.Send(); err != nil || r.RowsAffected() != 2 {
+		t.Fatalf("Send = %d, %v", r.RowsAffected(), err)
+	}
+}
+
+// A named argument of a type with no text form was bound as the empty
+// string, and the query ran with that; a positional one was refused.
+func TestLiveNamedArgumentOfNoTypeIsRefused(t *testing.T) {
+	c := connect(t)
+	var got string
+	err := c.QueryRow(t.Context(), "SELECT {s:String}", Named("s", struct{ X int }{1})).Scan(&got)
+	if err == nil {
+		t.Fatalf("bound as %q", got)
+	}
+}

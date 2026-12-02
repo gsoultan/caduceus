@@ -48,23 +48,29 @@ func (b *binder) bind(sql string, args []any, supported bool) (string, []byte, e
 	}
 	switch named {
 	case len(args):
-		return sql, b.named(args), nil
+		params, err := b.named(args)
+		return sql, params, err
 	case 0:
 		return b.positional(sql, args)
 	}
 	return "", nil, errors.New("clickhouse: arguments are either all positional or all named")
 }
 
-func (b *binder) named(args []any) []byte {
+func (b *binder) named(args []any) ([]byte, error) {
 	p := b.params[:0]
 	for _, a := range args {
 		n := a.(NamedArg)
 		b.text = b.text[:0]
-		_, b.text = appendParamText(b.text, n.Value)
+		var typ string
+		typ, b.text = appendParamText(b.text, n.Value)
+		if typ == "" {
+			// A value with no text used to be bound as the empty string.
+			return nil, fmt.Errorf("clickhouse: argument %q: %w", n.Name, unsupportedArg(n.Value))
+		}
 		p = appendParam(p, n.Name, b.text)
 	}
 	b.params = appendString(p, "")
-	return b.params
+	return b.params, nil
 }
 
 func (b *binder) positional(sql string, args []any) (string, []byte, error) {
