@@ -3,9 +3,11 @@
 package codec
 
 import (
+	"bytes"
 	"encoding"
 	"encoding/json"
 	"fmt"
+	"io"
 	"math"
 	"net"
 	"reflect"
@@ -145,6 +147,9 @@ func asString(oid uint32, format int16, src []byte) (string, error) {
 		return strconv.FormatInt(n, 10), nil
 	}
 	if f, ok := binaryFloat(oid, src); ok {
+		if oid == Float4 {
+			return formatFloatBits(f, 32), nil
+		}
 		return formatFloat(f), nil
 	}
 	switch oid {
@@ -425,10 +430,20 @@ func naturalInt(oid uint32, src []byte) (any, error) {
 	return nil, ErrOverflow
 }
 
+// unmarshalAny decodes a json or jsonb value into Go values. A number is a
+// json.Number, its digits exactly as the server sent them: a float64 would
+// round 1.000000000000000000001 to 1, and cannot hold 1e400 at all.
 func unmarshalAny(src []byte) (any, error) {
+	decoder := json.NewDecoder(bytes.NewReader(src))
+	decoder.UseNumber()
 	var value any
-	err := json.Unmarshal(src, &value)
-	return value, err
+	if err := decoder.Decode(&value); err != nil {
+		return nil, err
+	}
+	if _, err := decoder.Token(); err != io.EOF {
+		return nil, fmt.Errorf("caduceus/codec: json value followed by more data")
+	}
+	return value, nil
 }
 
 // scannerValue converts a column to one of the types a Scanner

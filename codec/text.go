@@ -3,7 +3,9 @@
 package codec
 
 import (
+	"bytes"
 	"encoding/hex"
+	"fmt"
 	"math"
 	"strconv"
 	"strings"
@@ -181,7 +183,13 @@ func octal(c, highest byte) bool {
 	return c >= '0' && c <= highest
 }
 
-func formatFloat(f float64) string {
+// formatFloat is formatFloatBits for a double.
+func formatFloat(f float64) string { return formatFloatBits(f, 64) }
+
+// formatFloatBits renders a float of the given size as PostgreSQL does: the
+// shortest digits that read back as the same value, so a real is never shown
+// with the digits of the double it widens to.
+func formatFloatBits(f float64, bits int) string {
 	switch {
 	case math.IsInf(f, 1):
 		return "Infinity"
@@ -190,7 +198,7 @@ func formatFloat(f float64) string {
 	case math.IsNaN(f):
 		return "NaN"
 	}
-	return strconv.FormatFloat(f, 'g', -1, 64)
+	return strconv.FormatFloat(f, 'g', -1, bits)
 }
 
 // formatTime renders a timestamp or date the way PostgreSQL does under
@@ -214,7 +222,7 @@ func formatTime(oid uint32, src []byte) (string, error) {
 		}
 		return text, nil
 	case oid == Time && len(src) == 8:
-		return time.Unix(0, be64(src)*1000).UTC().Format("15:04:05.999999"), nil
+		return formatTimeOfDay(be64(src)), nil
 	}
 	return "", errFormat(oid, "string")
 }
@@ -384,3 +392,16 @@ func parseWithZone(src string) (time.Time, error) {
 }
 
 func hexString(b []byte) string { return hex.EncodeToString(b) }
+
+// formatTimeOfDay renders a time's microseconds since midnight as PostgreSQL
+// does. Its range ends at 24:00:00 inclusive, which a time.Time would wrap to
+// 00:00:00.
+func formatTimeOfDay(micros int64) string {
+	seconds, fraction := micros/1_000_000, micros%1_000_000
+	b := fmt.Appendf(nil, "%02d:%02d:%02d", seconds/3600, seconds/60%60, seconds%60)
+	if fraction != 0 {
+		b = fmt.Appendf(b, ".%06d", fraction)
+		b = bytes.TrimRight(b, "0")
+	}
+	return string(b)
+}
