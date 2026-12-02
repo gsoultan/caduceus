@@ -12,6 +12,21 @@ import (
 // value counts from, in Unix microseconds.
 const postgresEpochMicros = 946684800 * 1_000_000
 
+// postgresEpochSeconds is postgresEpochMicros in seconds.
+const postgresEpochSeconds = postgresEpochMicros / 1_000_000
+
+// The range PostgreSQL holds a timestamp or a date in, counted from its epoch:
+// from 4714-11-24 BC, Julian day 0, up to but not including 294277-01-01 for a
+// timestamp and 5874898-01-01 for a date. A value outside it is refused here,
+// before it is sent, because its microseconds or days would not fit and would
+// wrap around to some other time the server takes without complaint.
+const (
+	minTimestampSeconds = -211813488000 // 4714-11-24 00:00:00 BC
+	endTimestampSeconds = 9223371331200 // 294277-01-01 00:00:00
+	minDateDays         = -2451545      // 4714-11-24 BC
+	endDateDays         = 2145031949    // 5874898-01-01
+)
+
 // Infinite timestamps and dates are the extremes of their integer types.
 const (
 	infinityMicros = math.MaxInt64
@@ -50,9 +65,10 @@ func binaryFloat(oid uint32, src []byte) (float64, bool) {
 }
 
 // microsTime converts PostgreSQL microseconds to a time in loc.
+// The seconds and the microseconds are moved to the Unix epoch apart: the
+// sum in microseconds overflows an int64 for PostgreSQL's last thirty years.
 func microsTime(micros int64, loc *time.Location) time.Time {
-	unix := micros + postgresEpochMicros
-	return time.Unix(unix/1_000_000, (unix%1_000_000)*1000).In(loc)
+	return time.Unix(micros/1_000_000+postgresEpochSeconds, (micros%1_000_000)*1000).In(loc)
 }
 
 // binaryTime decodes a timestamp, timestamptz or date. A timestamptz comes back
