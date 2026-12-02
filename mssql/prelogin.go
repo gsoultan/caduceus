@@ -52,7 +52,7 @@ func (c *Conn) prelogin() (byte, error) {
 	if err := c.send(packetPrelogin, b); err != nil {
 		return 0, err
 	}
-	reply, err := c.readMessage()
+	reply, err := c.readMessage(maxPreloginReply)
 	if err != nil {
 		return 0, err
 	}
@@ -75,11 +75,19 @@ func preloginEncryptionOf(reply []byte) (byte, error) {
 	return 0, fmt.Errorf("mssql: the PRELOGIN reply has no encryption option: %w", ErrMalformed)
 }
 
-// readMessage reads a whole reply message, for the short replies of the login
-// phase.
-func (c *Conn) readMessage() ([]byte, error) {
+// maxPreloginReply bounds the PRELOGIN reply, a few dozen bytes from a real
+// server. It comes before TLS, from whoever answered the dial, which could
+// otherwise send packets without end and have the client keep them all.
+const maxPreloginReply = 64 << 10
+
+// readMessage reads a whole reply message of at most limit bytes, for the
+// short replies of the login phase.
+func (c *Conn) readMessage(limit int) ([]byte, error) {
 	c.startReading()
 	for !c.eom {
+		if c.w-c.r > limit {
+			return nil, c.fail(fmt.Errorf("mssql: a reply of more than %d bytes before login: %w", limit, ErrMalformed))
+		}
 		if err := c.readPacket(); err != nil {
 			return nil, err
 		}
