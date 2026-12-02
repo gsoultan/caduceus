@@ -99,6 +99,8 @@ var typeNames = map[uint32]string{
 	1115: "_TIMESTAMP", 1185: "_TIMESTAMPTZ", 1187: "_INTERVAL", 2951: "_UUID",
 	1009: "_TEXT", 1015: "_VARCHAR", 1014: "_BPCHAR", 1003: "_NAME", 199: "_JSON",
 	3807: "_JSONB", 1231: "_NUMERIC",
+	869: "INET", 650: "CIDR", 829: "MACADDR", 774: "MACADDR8", 1266: "TIMETZ",
+	1041: "_INET", 651: "_CIDR", 1040: "_MACADDR", 775: "_MACADDR8", 1270: "_TIMETZ",
 }
 
 // varlenaHeader is what PostgreSQL adds to a declared length or precision in

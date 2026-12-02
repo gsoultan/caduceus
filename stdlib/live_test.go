@@ -469,3 +469,25 @@ func TestLiveOpenDB(t *testing.T) {
 		t.Errorf("Ping() = %v", err)
 	}
 }
+
+// database/sql's Null types are driver.Valuers. They used to reach the server
+// as JSON, through a prepared statement as well as a plain one, so an absent
+// value was stored as the text {"String":"","Valid":false}.
+func TestLiveNullTypes(t *testing.T) {
+	db := liveDB(t)
+	ctx := t.Context()
+	var null sql.NullString
+	if err := db.QueryRowContext(ctx, "SELECT $1::text", sql.NullString{}).Scan(&null); err != nil || null.Valid {
+		t.Errorf("an invalid NullString = %+v, %v; want NULL", null, err)
+	}
+	stmt, err := db.PrepareContext(ctx, "SELECT $1::text, $2::int8")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer stmt.Close()
+	var text string
+	var n sql.NullInt64
+	if err := stmt.QueryRowContext(ctx, sql.NullString{String: "wf-1", Valid: true}, sql.NullInt64{}).Scan(&text, &n); err != nil || text != "wf-1" || n.Valid {
+		t.Errorf("prepared = %q, %+v, %v; want wf-1 and NULL", text, n, err)
+	}
+}
