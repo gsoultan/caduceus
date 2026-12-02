@@ -71,6 +71,7 @@ jobs:
           - ./codec FuzzParseDecimalFast
           - ./replication FuzzDecode
           - ./replication FuzzParseMessage
+          - ./replication FuzzDecodeEvent
           - ./wire FuzzParseBackendMessages
           - ./wire FuzzParseConfig
           - ./mysql FuzzParseConfig
