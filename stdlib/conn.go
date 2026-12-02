@@ -87,7 +87,7 @@ func (c *Conn) BeginTx(ctx context.Context, options driver.TxOptions) (driver.Tx
 	if err != nil {
 		return nil, err
 	}
-	return tx{tx: begun}, nil
+	return tx{tx: begun, ctx: ctx}, nil
 }
 
 // ExecContext runs a statement. Without arguments it may hold several,
