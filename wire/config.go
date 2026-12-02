@@ -304,6 +304,9 @@ func (c *Config) at(server FallbackConfig) *Config {
 	one := *c
 	one.Host, one.Port, one.HostAddr = server.Host, server.Port, server.HostAddr
 	one.TLSConfig, one.TLSFallback = server.TLSConfig, server.TLSFallback
+	if server.filed {
+		one.Password = server.password
+	}
 	one.Fallbacks = nil
 	return &one
 }

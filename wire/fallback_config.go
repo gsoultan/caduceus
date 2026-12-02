@@ -17,4 +17,9 @@ type FallbackConfig struct {
 	// this host: its certificate is checked against its own name.
 	TLSConfig   *tls.Config
 	TLSFallback bool
+
+	// password is this host's line of the password file, which stands for
+	// Config.Password when filed is set: another host's must not be sent.
+	password string
+	filed    bool
 }

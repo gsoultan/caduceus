@@ -365,8 +365,10 @@ func TestConnectRefusesANulInTheStartupPacket(t *testing.T) {
 	for name, set := range map[string]func(*Config){
 		"user":     func(c *Config) { c.User = "u\x00replication\x00database" },
 		"database": func(c *Config) { c.Database = "db\x00replication\x00database" },
-		"value":    func(c *Config) { c.RuntimeParams = map[string]string{"application_name": "a\x00replication\x00database"} },
-		"name":     func(c *Config) { c.RuntimeParams = map[string]string{"replication\x00database\x00x": "y"} },
+		"value": func(c *Config) {
+			c.RuntimeParams = map[string]string{"application_name": "a\x00replication\x00database"}
+		},
+		"name": func(c *Config) { c.RuntimeParams = map[string]string{"replication\x00database\x00x": "y"} },
 	} {
 		config := server.config(t, "")
 		set(config)
