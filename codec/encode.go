@@ -223,20 +223,30 @@ func encodeBool(dst []byte, oid uint32, b bool) ([]byte, int16, bool, error) {
 func encodeTime(dst []byte, oid uint32, t time.Time) ([]byte, int16, bool, error) {
 	switch oid {
 	case Timestamptz:
-		return binary.BigEndian.AppendUint64(dst, uint64(unixMicros(t)-postgresEpochMicros)), 1, false, nil
+		return appendMicros(dst, oid, t)
 	case Timestamp:
 		wall := time.Date(t.Year(), t.Month(), t.Day(), t.Hour(), t.Minute(), t.Second(), t.Nanosecond(), time.UTC)
-		return binary.BigEndian.AppendUint64(dst, uint64(unixMicros(wall)-postgresEpochMicros)), 1, false, nil
+		return appendMicros(dst, oid, wall)
 	case Date:
 		midnight := time.Date(t.Year(), t.Month(), t.Day(), 0, 0, 0, 0, time.UTC)
-		days := (midnight.Unix() - postgresEpochMicros/1_000_000) / 86400
+		days := (midnight.Unix() - postgresEpochSeconds) / 86400
+		if days < minDateDays || days >= endDateDays {
+			return dst, 0, false, fmt.Errorf("%w: %v as type %d", ErrOverflow, t, oid)
+		}
 		return binary.BigEndian.AppendUint32(dst, uint32(int32(days))), 1, false, nil
 	}
 	return t.AppendFormat(dst, "2006-01-02 15:04:05.999999999Z07:00"), 0, false, nil
 }
 
-func unixMicros(t time.Time) int64 {
-	return t.Unix()*1_000_000 + int64(t.Nanosecond()/1000)
+// appendMicros appends t as a binary timestamp, the microseconds since
+// PostgreSQL's epoch, or refuses a time outside the range the server holds.
+func appendMicros(dst []byte, oid uint32, t time.Time) ([]byte, int16, bool, error) {
+	seconds := t.Unix() - postgresEpochSeconds
+	if seconds < minTimestampSeconds || seconds >= endTimestampSeconds {
+		return dst, 0, false, fmt.Errorf("%w: %v as type %d", ErrOverflow, t, oid)
+	}
+	micros := seconds*1_000_000 + int64(t.Nanosecond()/1000)
+	return binary.BigEndian.AppendUint64(dst, uint64(micros)), 1, false, nil
 }
 
 func encodeDuration(dst []byte, oid uint32, d time.Duration) ([]byte, int16, bool, error) {
