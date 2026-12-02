@@ -5,7 +5,8 @@ library only: no pgx, no pglogrepl. `go.mod` requires nothing. `caduceus` itself
 not use `database/sql`; package `caduceus/stdlib` is its driver for code that does.
 Package `caduceus/mysql` is a MySQL and MariaDB driver built the same way; see
 [MySQL and MariaDB](#mysql-and-mariadb). Package `caduceus/mssql` is one for
-SQL Server and Azure SQL; see [SQL Server](#sql-server).
+SQL Server and Azure SQL; see [SQL Server](#sql-server). Package
+`caduceus/clickhouse` is one for ClickHouse; see [ClickHouse](#clickhouse).
 
 ```go
 import "github.com/gsoultan/caduceus"
@@ -644,6 +645,82 @@ MSSQL_DSN='sqlserver://sa:…@127.0.0.1:1433?database=bench&encrypt=false&TrustS
   go test -run='^$' -bench=MSSQL ./benchmarks
 ```
 
+## ClickHouse
+
+Package `caduceus/clickhouse` is a ClickHouse driver built the same way: the
+native TCP protocol from the protocol up, standard library only, in the same
+module, so it adds nothing to `go.mod`. `caduceus/clickhouse/stdlib` is its
+`database/sql` driver, registered as `caduceus-clickhouse`.
+
+```go
+import "github.com/gsoultan/caduceus/clickhouse"
+
+conn, err := clickhouse.Connect(ctx, "clickhouse://default:secret@db:9000/analytics")
+if err != nil {
+	return err
+}
+defer conn.Close(ctx)
+
+var hits uint64
+err = conn.QueryRow(ctx, "SELECT count() FROM events WHERE site = ?", "shop").Scan(&hits)
+
+batch, err := conn.PrepareBatch(ctx, "INSERT INTO events (at, site)")
+for _, e := range events {
+	batch.Append(e.At, e.Site)
+}
+_, err = batch.Send()
+```
+
+| | |
+| :--- | :--- |
+| **Connect** | clickhouse-go's `clickhouse://user:password@host:9000/database` URL, so a program can switch drivers without rewriting its configuration. `secure=true` for TLS, on port 9440 unless the URL says otherwise, the certificate verified unless `skip_verify=true`; `Config.TLS` takes any `*tls.Config`. Any other parameter is a setting sent with every query, such as `max_execution_time=60`, flagged so that the server refuses one it does not know rather than ignore a misspelling |
+| **Query** | `Exec`, `Query`, `QueryRow`; arguments bind to `?` placeholders, in order, or with `clickhouse.Named` (`sql.Named` through database/sql) to `{name:Type}` parameters. The server binds them: a `?` becomes a query parameter of the argument's type, its value sent apart from the SQL, so a string is never interpolated. A number or a bool, which carries nothing but itself, goes in place as a literal, which spares the server the substitution; a negative one in parentheses, so that `1-?` cannot become a comment. clickhouse-go interpolates every argument, strings included, into the SQL on the client |
+| **Types** | the integers to `Int256` and `UInt256`, `Float32`, `Float64`, `BFloat16`, `Bool`, `Decimal` to 76 digits, `String`, `FixedString`, `Date`, `Date32`, `DateTime` and `DateTime64` with or without a zone, `Time`, `Time64`, `UUID`, `IPv4`, `IPv6`, `Enum8`, `Enum16`, the intervals, and, nested any way, `Nullable`, `LowCardinality`, `Array`, `Map`, `Tuple`, named or not, `Nested`, `SimpleAggregateFunction` and the geo types. Arguments and batch values: the Go integers, floats, `bool`, `string`, `[]byte`, `time.Time`, `time.Duration`, `*big.Int`, `netip.Addr`, `[16]byte` for a UUID, slices for arrays, maps, `[]any` or structs for tuples, `nil`, any `driver.Valuer`, pointers, and types defined over a basic kind |
+| **Results** | a block is read whole, and `Scan` decodes a value at a time from it, into the integers, floats, `string`, `[]byte`, `sql.RawBytes`, `bool`, `time.Time`, `time.Duration`, `*big.Int`, `netip.Addr`, `[16]byte`, a slice, a map or a struct, `any`, the `sql.Null` types, any `sql.Scanner`, or a pointer to any of those for NULL. Reading a row allocates nothing but the strings the caller asks for. The decoders of a result's columns are reused by the next result of the same types. An exception in the middle of the rows is `Err`'s, and leaves the connection usable |
+| **Batches** | `PrepareBatch`, `Append`, `Flush`, `Send` and `Abort`: rows encoded column by column, as the server stores them, and sent as blocks. A row that `Append` refuses leaves nothing of itself behind. The encoders, and the buffers they grew, are reused by the next batch into the same columns. `RowsAffected` counts the rows the server inserted |
+| **Cancellation** | a context's deadline is the socket's, and cancelling the context interrupts the socket; the connection, mid-reply, is then closed. `Rows.Close` on a large result abandoned part way cancels the query, rather than reading it to the end |
+| **database/sql** | `sql.Open("caduceus-clickhouse", dsn)` or `sql.OpenDB(stdlib.NewConnector(config))`, with `driver.RowsColumnScanner`, so a value is decoded into its destination without a `driver.Value` in between. ClickHouse has no transactions; as with clickhouse-go, an `INSERT` prepared in one is a batch, a row per `Exec`, which `Commit` sends and `Rollback` abandons. `sql.Conn.Raw` gives the `*clickhouse.Conn` |
+| **Errors** | `*clickhouse.Exception` with the code, the nested exceptions, and constants for the codes callers branch on, such as `CodeUnknownTable`; classify by code, never by message |
+| **Bounded** | a block is held to `MaxBlockSize` (1 GiB), memory for a block's values grows with the bytes that arrive rather than with the rows it claims, types nest at most 32 deep; the reply parser, the type parser and the connection string are fuzzed |
+
+Not yet: compression, the `JSON`, `Dynamic` and `Variant` types, external
+tables, and progress callbacks.
+
+### Performance against clickhouse-go
+
+The same rules: one connection, one caller, `database/sql` held to one
+connection, neither driver compressing. clickhouse-go v2.51 runs through its
+own API and through database/sql, as caduceus does. Medians of five 3-second
+runs against ClickHouse 25.8 in a container over loopback TCP, on the 4-vCPU
+2.1 GHz Xeon, Go 1.27.4. Each cell is wall time · client CPU · allocations.
+
+| Workload | caduceus | database/sql + caduceus | clickhouse-go | database/sql + clickhouse-go |
+| :--- | ---: | ---: | ---: | ---: |
+| QueryRow by key, one argument | **2.75 ms** · 251 µs · 5 | 2.91 ms · 280 µs · 12 | 2.93 ms · 584 µs · 170 | 2.92 ms · 578 µs · 178 |
+| 1,000 rows | 2.44 ms · 359 µs · 1,002 | **2.33 ms** · 444 µs · 1,008 | 2.40 ms · 816 µs · 2,164 | 2.66 ms · 1.20 ms · 8,909 |
+| 100,000 rows | **14.3 ms** · 10.2 ms · 100,002 | 25.4 ms · 20.2 ms · 100,008 | 20.5 ms · 22.0 ms · 200,193 | 46.5 ms · 46.6 ms · 899,937 |
+| Batch of 10,000 rows | **3.35 ms** · 2.28 ms · 39,774 | 6.45 ms · 6.51 ms · 69,792 | 5.04 ms · 5.78 ms · 50,036 | 8.92 ms · 10.2 ms · 90,044 |
+
+The rows are `SELECT id, name, created, amount`: an `Int64`, a `String`, a
+`DateTime64(6)` and a `Float64`, read from a MergeTree table of 1,000, or
+100,000 of them generated by the server, which leaves it no storage to read
+and the drivers all the time. The batch is 10,000 rows of the same columns
+into a table of the Null engine, which keeps nothing, so what is measured is
+the drivers' encoding and the server's decoding.
+
+Where the drivers' own work shows, a large result or a batch, caduceus takes
+30 to 34% less time than clickhouse-go through each one's own API, and 28 to
+45% less through database/sql. A query by key, or a thousand rows, is mostly the
+server's work, two milliseconds and more of parsing and planning that no
+driver can save: there the four are within the noise of one another, from
+run to run, and what tells them apart is the client CPU, of which caduceus
+spends half, and the allocations: 5 for a row where clickhouse-go makes 170.
+
+```bash
+CLICKHOUSE_DSN='clickhouse://default:…@127.0.0.1:9000/default' \
+  go test -run='^$' -bench=ClickHouse ./benchmarks
+```
+
 ## Packages
 
 | Package | Contents |
@@ -657,6 +734,8 @@ MSSQL_DSN='sqlserver://sa:…@127.0.0.1:1433?database=bench&encrypt=false&TrustS
 | `caduceus/mysql/stdlib` | the `database/sql` driver for MySQL and MariaDB, registered as `caduceus-mysql` |
 | `caduceus/mssql` | SQL Server and Azure SQL: `Conn`, `Rows`, `Row`, `Tx`, `Config` and `ParseConfig`, TDS 7.4, its TLS and login, and every data type |
 | `caduceus/mssql/stdlib` | the `database/sql` driver for SQL Server, registered as `caduceus-sqlserver` |
+| `caduceus/clickhouse` | ClickHouse: `Conn`, `Rows`, `Row`, `Batch`, `Config` and `ParseConfig`, the native protocol and its column types |
+| `caduceus/clickhouse/stdlib` | the `database/sql` driver for ClickHouse, registered as `caduceus-clickhouse` |
 | `caduceus/gss` | Kerberos login, `wire.Config.NewGSS = gss.New`, and GSSAPI encryption with `gssencmode`; a module of its own, on gokrb5, so that only a program that asks for Kerberos downloads it |
 
 ## Testing
@@ -666,6 +745,7 @@ go test -race ./...                                   # no database needed
 DATABASE_URL='postgres://…' go test -race ./...       # adds the live tests
 MYSQL_URL='mysql://root:…@127.0.0.1:3306/app' go test -race ./mysql/...  # MySQL or MariaDB
 MSSQL_URL='sqlserver://sa:…@127.0.0.1:1433?TrustServerCertificate=true' go test -race ./mssql/...  # SQL Server
+CLICKHOUSE_URL='clickhouse://default:…@127.0.0.1:9000/default' go test -race ./clickhouse/...  # ClickHouse
 ```
 
 Two more variables add tests that need more than one server. `POOLER_URL`

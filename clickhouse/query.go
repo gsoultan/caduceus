@@ -1,0 +1,165 @@
+// Copyright (c) 2026 Gembit Soultan Shirazi <gembit.soultan@gmail.com>. All rights reserved.
+
+package clickhouse
+
+import (
+	"context"
+	"os"
+	"sort"
+)
+
+// Query runs sql and returns its rows, which must be closed. args bind to
+// the statement's ? placeholders, in order, or, given with Named, to its
+// {name:Type} parameters. The server binds them: they are never
+// interpolated into the SQL.
+func (c *Conn) Query(ctx context.Context, sql string, args ...any) (*Rows, error) {
+	if err := c.enter(ctx); err != nil {
+		return nil, err
+	}
+	r := &Rows{c: c, b: &c.result, row: -1}
+	if err := c.sendQuery(sql, args); err != nil {
+		c.leave()
+		return nil, err
+	}
+	if err := r.begin(); err != nil {
+		return nil, err
+	}
+	return r, nil
+}
+
+// QueryRow runs sql for its first row.
+func (c *Conn) QueryRow(ctx context.Context, sql string, args ...any) *Row {
+	rows, err := c.Query(ctx, sql, args...)
+	return &Row{rows: rows, err: err}
+}
+
+// Exec runs sql, reading and discarding any rows it returns.
+func (c *Conn) Exec(ctx context.Context, sql string, args ...any) (Result, error) {
+	if err := c.enter(ctx); err != nil {
+		return Result{}, err
+	}
+	defer c.leave()
+	if err := c.sendQuery(sql, args); err != nil {
+		return Result{}, err
+	}
+	if err := c.drain(&c.aside); err != nil {
+		return Result{}, err
+	}
+	return Result{progress: c.progress}, nil
+}
+
+// drain reads packets to the end of the exchange.
+func (c *Conn) drain(b *block) error {
+	for {
+		packet, err := c.receive(b)
+		if err != nil {
+			return err
+		}
+		if packet == serverEndOfStream {
+			c.idle()
+			return nil
+		}
+	}
+}
+
+// sendQuery sends a Query packet, and the empty block that says no external
+// tables follow.
+func (c *Conn) sendQuery(sql string, args []any) error {
+	query, params, err := c.binder.bind(sql, args, c.revision >= revParameters)
+	if err != nil {
+		return err
+	}
+	if c.preamble == nil {
+		c.preamble = c.appendPreamble(nil)
+	}
+	b := appendUvarint(c.wbuf[:0], clientQuery)
+	b = appendString(b, "")
+	b = append(b, c.preamble...)
+	b = appendString(b, query)
+	if c.revision >= revParameters {
+		b = append(b, params...)
+	}
+	c.wbuf = appendEmptyBlock(b)
+	return c.send()
+}
+
+// appendPreamble appends what every Query packet of the connection carries
+// between its id and its SQL: the client's description, the settings, the
+// stage and the compression.
+func (c *Conn) appendPreamble(b []byte) []byte {
+	rev := c.revision
+	b = append(b, queryKindInitial)
+	b = appendString(b, "")          // initial user
+	b = appendString(b, "")          // initial query id
+	b = appendString(b, "0.0.0.0:0") // initial address
+	if rev >= revInitialQueryStart {
+		b = appendUint64(b, 0)
+	}
+	b = append(b, interfaceTCP)
+	b = appendString(b, "") // OS user
+	b = appendString(b, hostname)
+	b = appendString(b, clientName)
+	b = appendUvarint(b, clientVersionMajor)
+	b = appendUvarint(b, clientVersionMinor)
+	b = appendUvarint(b, clientRevision)
+	if rev >= revQuotaKeyInClient {
+		b = appendString(b, "")
+	}
+	if rev >= revDistributedDepth {
+		b = appendUvarint(b, 0)
+	}
+	if rev >= revVersionPatch {
+		b = appendUvarint(b, clientVersionPatch)
+	}
+	if rev >= revOpenTelemetry {
+		b = append(b, 0)
+	}
+	if rev >= revParallelReplicas {
+		b = appendUvarint(b, 0)
+		b = appendUvarint(b, 0)
+		b = appendUvarint(b, 0)
+	}
+	b = append(b, c.settings...)
+	if rev >= revInterserverSecret {
+		b = appendString(b, "")
+	}
+	b = appendUvarint(b, stageComplete)
+	return appendUvarint(b, 0) // no compression
+}
+
+// appendEmptyBlock appends a Data packet of no columns and no rows, which
+// ends the external tables after a query and the data of an INSERT.
+func appendEmptyBlock(b []byte) []byte {
+	b = appendUvarint(b, clientData)
+	b = appendString(b, "")
+	b = appendBlockInfo(b)
+	b = appendUvarint(b, 0)
+	return appendUvarint(b, 0)
+}
+
+func appendBlockInfo(b []byte) []byte {
+	b = append(b, 1, 0)                      // is_overflows: false
+	b = append(b, 2, 0xff, 0xff, 0xff, 0xff) // bucket_num: -1
+	return append(b, 0)
+}
+
+// encodeSettings encodes settings as a Query packet carries them, each
+// flagged important, so that a misspelled one is an error rather than
+// ignored, and the list ended by an empty name.
+func encodeSettings(settings map[string]string) []byte {
+	names := make([]string, 0, len(settings))
+	for name := range settings {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	var b []byte
+	for _, name := range names {
+		b = appendString(b, name)
+		b = appendUvarint(b, settingFlagImportant)
+		b = appendString(b, settings[name])
+	}
+	return appendString(b, "")
+}
+
+// hostname is the client's host name, which the server's query log records.
+var hostname, _ = os.Hostname()
