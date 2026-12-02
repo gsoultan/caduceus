@@ -52,7 +52,7 @@ func encodeBinaryArray(dst []byte, element uint32, v reflect.Value) ([]byte, boo
 				if item.Kind() == reflect.Interface || item.Kind() == reflect.Pointer {
 					item = item.Elem()
 				}
-				if item.Len() != dims[depth+1] {
+				if !item.IsValid() || item.Kind() != reflect.Slice && item.Kind() != reflect.Array || item.Len() != dims[depth+1] {
 					failure = errRagged
 					return false
 				}

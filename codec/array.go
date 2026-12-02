@@ -34,7 +34,12 @@ func parseArray(src []byte) (binaryArray, error) {
 	rest := src[12:]
 	for range ndim {
 		size := int(be32(rest))
-		if size < 0 || size > len(src) {
+		// The server sends an empty array as one of no dimensions, never as
+		// one of size zero, which would otherwise let a reply that holds no
+		// element shape the slices it is scanned into, a dimension of a
+		// hundred million of them. Every element takes four bytes at least,
+		// which bounds the product as it is made, before it can overflow.
+		if size <= 0 || total > len(src)/size {
 			return binaryArray{}, errArray
 		}
 		array.dims = append(array.dims, size)
