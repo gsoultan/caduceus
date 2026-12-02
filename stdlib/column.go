@@ -13,37 +13,56 @@ import (
 	"github.com/gsoultan/caduceus/wire"
 )
 
+// scratch holds what one column is decoded into on its way to a
+// driver.Value. codec.Scan takes its destination as an any, so a variable
+// declared per column escaped to the heap and every int8, float, text or
+// numeric column of every row was allocated twice: once for the variable,
+// once for the driver.Value. One scratch per result, written by the one
+// goroutine reading it, takes the first of those away.
+type scratch struct {
+	n int64
+	f float64
+	b bool
+	s string
+}
+
 // columnValue decodes one column into one of the types database/sql
 // documents for a driver.Value. Everything without such a type of its own is
 // its text, which every one of them has.
-func columnValue(field *wire.Field, raw []byte) (driver.Value, error) {
+func (s *scratch) columnValue(field *wire.Field, raw []byte) (driver.Value, error) {
 	if raw == nil {
 		return nil, nil
 	}
-	value, err := decode(field, raw)
+	value, err := s.decode(field, raw)
 	if err != nil {
-		return nil, fmt.Errorf("caduceus/stdlib: column %q: %w", field.Name, err)
+		return nil, columnError(field, err)
 	}
 	return value, nil
 }
 
+// columnError names the column a decoding error came from, or is nil.
+func columnError(field *wire.Field, err error) error {
+	if err == nil {
+		return nil
+	}
+	return fmt.Errorf("caduceus/stdlib: column %q: %w", field.Name, err)
+}
+
 // decode is columnValue for a column that is not NULL.
-func decode(field *wire.Field, raw []byte) (driver.Value, error) {
+func (s *scratch) decode(field *wire.Field, raw []byte) (driver.Value, error) {
 	oid, format := field.DataTypeOID, field.Format
 	switch scanType(oid) {
 	case int64Type:
-		var n int64
-		err := codec.Scan(oid, format, raw, &n)
-		return n, err
+		err := codec.Scan(oid, format, raw, &s.n)
+		return s.n, err
 	case float64Type:
-		var f float64
-		err := codec.Scan(oid, format, raw, &f)
-		return f, err
+		err := codec.Scan(oid, format, raw, &s.f)
+		return s.f, err
 	case boolType:
-		var b bool
-		err := codec.Scan(oid, format, raw, &b)
-		return b, err
+		err := codec.Scan(oid, format, raw, &s.b)
+		return s.b, err
 	case bytesType:
+		// A fresh slice each time: database/sql may hand it to the caller.
 		var b []byte
 		err := codec.Scan(oid, format, raw, &b)
 		return b, err
@@ -52,9 +71,10 @@ func decode(field *wire.Field, raw []byte) (driver.Value, error) {
 		// their text.
 		return codec.Natural(oid, format, raw)
 	}
-	var s string
-	err := codec.Scan(oid, format, raw, &s)
-	return s, err
+	err := codec.Scan(oid, format, raw, &s.s)
+	value := s.s
+	s.s = "" // the string is the caller's now; do not keep it alive
+	return value, err
 }
 
 var (
