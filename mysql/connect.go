@@ -43,6 +43,7 @@ func ConnectConfig(ctx context.Context, config *Config) (*Conn, error) {
 		_ = c.netConn.Close()
 		return nil, err
 	}
+	c.ready = true
 	if err := c.setParams(ctx); err != nil {
 		_ = c.Close(ctx)
 		return nil, err

@@ -167,6 +167,12 @@ func (c *Conn) discard(s *statement, err error) (retry bool) {
 
 // drain reads every result of a statement, dropping rows.
 func (c *Conn) drain(s *statement) (Result, error) {
+	// A statement prepared for this run alone is closed however the run
+	// ends: one left open on an error, as rows that fail halfway, counts
+	// against the server's max_prepared_stmt_count for every session.
+	if c.cache == nil && s != nil {
+		defer c.queueClose(s.id)
+	}
 	var total okPacket
 	for {
 		h, err := c.readResult(s)
@@ -187,9 +193,6 @@ func (c *Conn) drain(s *statement) (Result, error) {
 			break
 		}
 		s = nil
-	}
-	if c.cache == nil && s != nil {
-		c.queueClose(s.id)
 	}
 	return total.public(), nil
 }
