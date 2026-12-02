@@ -95,7 +95,7 @@ func (c *Conn) next() (byte, []byte, error) {
 	if length < 0 {
 		return 0, nil, c.fail(ErrProtocol)
 	}
-	if length > c.config.maxMessage() {
+	if length > c.maxMessage() {
 		return 0, nil, c.fail(ErrMessageTooLarge)
 	}
 	if err := c.fill(headerSize + length); err != nil {
@@ -105,6 +105,14 @@ func (c *Conn) next() (byte, []byte, error) {
 	body := c.rbuf[c.rpos+headerSize : c.rpos+headerSize+length : c.rpos+headerSize+length]
 	c.rpos += headerSize + length
 	return kind, body, nil
+}
+
+// maxMessage is the largest message the connection accepts now.
+func (c *Conn) maxMessage() int {
+	if c.loggingIn {
+		return min(c.config.maxMessage(), maxLoginMessageSize)
+	}
+	return c.config.maxMessage()
 }
 
 // fill makes sure at least n unconsumed bytes are buffered.

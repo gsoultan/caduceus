@@ -4,12 +4,15 @@ package wire
 
 import (
 	"bytes"
+	"context"
 	"encoding/binary"
 	"errors"
 	"io"
 	"net"
+	"runtime"
 	"strconv"
 	"testing"
+	"time"
 )
 
 // startupServer is a server that answers each connection's startup packet
@@ -331,4 +334,25 @@ func versionBytes(vs []ProtocolVersion) []byte {
 		out = binary.BigEndian.AppendUint32(out, uint32(v))
 	}
 	return out
+}
+
+// Whoever answered the dial could name a message of a gigabyte in its first
+// header, before it had proved to be the server, and the client allocated
+// that much to read it. A login's messages are now held to a megabyte, and
+// the connection's own limit applies only once it is logged in.
+func TestConnectRefusesAHugeMessageBeforeLogin(t *testing.T) {
+	header := append([]byte{MsgAuthentication}, be32bytes(1<<30)...)
+	server := newStartupServer(t, func(ProtocolVersion, int) []byte { return header })
+	var before, after runtime.MemStats
+	runtime.ReadMemStats(&before)
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	_, err := Connect(ctx, server.config(t, ""))
+	runtime.ReadMemStats(&after)
+	if !errors.Is(err, ErrMessageTooLarge) {
+		t.Fatalf("Connect = %v, want ErrMessageTooLarge", err)
+	}
+	if grown := after.TotalAlloc - before.TotalAlloc; grown > 64<<20 {
+		t.Fatalf("allocated %d MiB for a header", grown>>20)
+	}
 }

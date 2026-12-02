@@ -82,3 +82,42 @@ func TestLiveCancelDelayKeepsTheConnection(t *testing.T) {
 		}
 	}
 }
+
+// A context that ended just as its statement finished used to leave work
+// behind on a connection that was kept: the cancel it set off arrived after
+// the exchange was over, and cancelled the next caller's statement, or the
+// deadline it put on the socket outlived the exchange and cut the next one
+// short. Done now waits for both before it hands the connection back.
+func TestLiveCancelDelayLeavesNothingForTheNextStatement(t *testing.T) {
+	dsn := os.Getenv("DATABASE_URL")
+	if dsn == "" {
+		t.Skip("DATABASE_URL not set")
+	}
+	config, err := wire.ParseConfig(dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	config.CancelDelay = 50 * time.Millisecond
+	conn, err := ConnectConfig(t.Context(), config, Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close(context.Background())
+	for i := range 100 {
+		// A statement that ends about when its context does.
+		short, cancel := context.WithTimeout(t.Context(), time.Duration(1+i%4)*time.Millisecond)
+		_, _ = conn.Exec(short, "SELECT pg_sleep(0.002)")
+		cancel()
+		if conn.IsClosed() {
+			conn, err = ConnectConfig(t.Context(), config, Options{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer conn.Close(context.Background())
+			continue
+		}
+		if _, err := conn.Exec(t.Context(), "SELECT pg_sleep(0.1)"); err != nil {
+			t.Fatalf("iteration %d: the next statement failed: %v", i, err)
+		}
+	}
+}

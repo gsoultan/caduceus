@@ -39,6 +39,12 @@ const (
 // with no deadline.
 const maxLoginMessages = 1024
 
+// maxLoginMessageSize bounds each message before ReadyForQuery. What a login
+// needs, a GSSAPI token the largest of it, fits many times over; without the
+// bound, a header from whoever answered the dial, before it had proved to
+// be the server, had the client allocate a gigabyte.
+const maxLoginMessageSize = 1 << 20
+
 // alpnProtocol is the ALPN protocol a direct TLS connection asks for.
 const alpnProtocol = "postgresql"
 
@@ -181,6 +187,8 @@ func (c *Conn) login(ctx context.Context, tlsConfig *tls.Config) error {
 	}
 	auth := authenticator{ctx: ctx, conn: c, policy: policy, gssEncrypted: encrypted}
 	asked := c.protocol
+	c.loggingIn = true
+	defer func() { c.loggingIn = false }()
 	for i := range maxLoginMessages {
 		kind, body, err := c.Receive()
 		if err != nil {
