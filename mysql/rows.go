@@ -20,6 +20,25 @@ type Rows struct {
 	stmt *statement
 	// inline holds the values of a narrow result, saving an allocation.
 	inline [8][]byte
+
+	// traced, if set, tells the tracer the query ended, and then giveBack
+	// returns the connection to its pool; each runs once, when the last
+	// result ends or the rows are closed.
+	traced   func(err error)
+	giveBack func()
+}
+
+// finish runs what waits on the end of the rows: the tracer's end, then the
+// pool's release.
+func (r *Rows) finish() {
+	if t := r.traced; t != nil {
+		r.traced = nil
+		t(r.err)
+	}
+	if f := r.giveBack; f != nil {
+		r.giveBack = nil
+		f()
+	}
 }
 
 // Columns describes the result's columns. The slice is the Rows' own.
@@ -144,6 +163,7 @@ func (r *Rows) end(p []byte) {
 	r.more = ok.status&statusMoreResultsExist != 0
 	if !r.more {
 		r.release()
+		r.finish()
 	}
 }
 
@@ -153,6 +173,7 @@ func (r *Rows) stop(err error) {
 	r.done = true
 	r.more = false
 	r.release()
+	r.finish()
 }
 
 func (r *Rows) release() {
@@ -188,6 +209,7 @@ func (r *Rows) NextResultSet() bool {
 	r.values = make([][]byte, len(r.columns))
 	if r.done && !r.more {
 		r.release()
+		r.finish()
 	}
 	return true
 }
@@ -201,6 +223,7 @@ func (r *Rows) Close() error {
 	}
 	for r.NextResultSet() {
 	}
+	r.finish()
 	return r.err
 }
 

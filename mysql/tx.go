@@ -15,6 +15,9 @@ var ErrInTransaction = errors.New("mysql: a transaction is already open on the c
 type Tx struct {
 	c    *Conn
 	done bool
+	// release, set by a Pool, gives the connection back once the
+	// transaction is over.
+	release func()
 }
 
 // Begin starts a transaction.
@@ -84,6 +87,7 @@ func (tx *Tx) Commit(ctx context.Context) error { return tx.end(ctx, "COMMIT") }
 func (tx *Tx) Rollback(ctx context.Context) error {
 	if tx.done || tx.c.closed.Load() {
 		tx.done = true
+		tx.released()
 		return nil
 	}
 	return tx.end(ctx, "ROLLBACK")
@@ -98,11 +102,20 @@ func (tx *Tx) end(ctx context.Context, sql string) error {
 		return ErrConnBusy
 	}
 	tx.done = true
+	defer tx.released()
 	if c.begin != "" {
 		// Nothing ran: there is nothing on the server to end.
 		c.isolation, c.begin = "", ""
 		return nil
 	}
-	_, err := c.Exec(ctx, sql)
+	_, err := c.run(ctx, sql, nil)
 	return err
+}
+
+// released gives the connection back to the pool it came from, once.
+func (tx *Tx) released() {
+	if f := tx.release; f != nil {
+		tx.release = nil
+		f()
+	}
 }

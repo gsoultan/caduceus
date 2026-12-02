@@ -80,6 +80,9 @@ type Config struct {
 	// write, which bounds the memory an adversarial server can make it
 	// allocate. Zero means 64 MiB.
 	MaxAllowedPacket int
+
+	// Tracer, if set, is told when each statement starts and ends.
+	Tracer QueryTracer
 }
 
 // Copy returns a copy that shares nothing mutable with c.

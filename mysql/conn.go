@@ -142,7 +142,7 @@ func (c *Conn) killQuery() {
 	// A KILL that times out is not killed in turn: against a server that
 	// hangs, that would never end.
 	killer.killed = true
-	_, _ = killer.Exec(ctx, "KILL QUERY "+strconv.FormatUint(uint64(c.connectionID), 10))
+	_, _ = killer.run(ctx, "KILL QUERY "+strconv.FormatUint(uint64(c.connectionID), 10), nil)
 }
 
 // killTimeout bounds the KILL QUERY sent when a context ends mid-statement.
