@@ -122,8 +122,12 @@ func (r *Rows) ScanColumn(i int, dest any) error {
 
 // Value is column i of the current row as its natural Go type, nil for
 // NULL: int8 to uint64, float32, float64, bool, string, time.Time,
-// time.Duration, *big.Int, netip.Addr, a slice, a map or a []any.
+// time.Duration, *big.Int, netip.Addr, a slice, a map or a []any. Outside
+// the columns, or without a current row, it is nil.
 func (r *Rows) Value(i int) any {
+	if i < 0 || i >= len(r.b.decoders) || r.row < 0 || r.row >= r.b.rows {
+		return nil
+	}
 	d := r.b.decoders[i]
 	if d.isNull(r.b.data, r.row) {
 		return nil

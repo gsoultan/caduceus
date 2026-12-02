@@ -58,10 +58,16 @@ func (col *mapColumn) scan(b []byte, i int, dest any) (bool, error) {
 
 func (col *mapColumn) value(b []byte, i int) any {
 	from, to := col.bounds(b, i)
-	out := reflect.MakeMapWithSize(col.scanType(), to-from)
+	typ := col.scanType()
+	out := reflect.MakeMapWithSize(typ, to-from)
 	for j := from; j < to; j++ {
-		k := reflect.New(col.keys.scanType()).Elem()
-		setNatural(k, col.keys, b, j)
+		k := reflect.New(typ.Key()).Elem()
+		if typ.Key() != col.keys.scanType() {
+			// An Array or a Tuple cannot key a Go map: its text does.
+			k.SetString(fmt.Sprint(col.keys.value(b, j)))
+		} else {
+			setNatural(k, col.keys, b, j)
+		}
 		v := reflect.New(col.values.scanType()).Elem()
 		setNatural(v, col.values, b, j)
 		out.SetMapIndex(k, v)

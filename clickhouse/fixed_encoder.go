@@ -266,6 +266,9 @@ func (e *fixedEncoder) toBig(v any) (*big.Int, error) {
 	if e.kind != kindDecimal {
 		switch x := v.(type) {
 		case *big.Int:
+			if x == nil {
+				return nil, convertError(v, "an integer")
+			}
 			return new(big.Int).Set(x), nil
 		case big.Int:
 			return new(big.Int).Set(&x), nil
@@ -297,8 +300,14 @@ func (e *fixedEncoder) toBig(v any) (*big.Int, error) {
 	case float32:
 		r = new(big.Rat).SetFloat64(float64(x))
 	case *big.Rat:
+		if x == nil {
+			return nil, convertError(v, "a decimal")
+		}
 		r = x
 	case *big.Int:
+		if x == nil {
+			return nil, convertError(v, "a decimal")
+		}
 		r = new(big.Rat).SetInt(x)
 	case fmt.Stringer:
 		return e.toBig(x.String())
