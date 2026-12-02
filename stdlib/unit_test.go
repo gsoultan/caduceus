@@ -217,3 +217,20 @@ func TestColumnValueAllocations(t *testing.T) {
 // database/sql calls ScanColumn in place of Next from Go 1.27 on, which is
 // what lets a column be decoded without a driver.Value in between.
 var _ driver.RowsColumnScanner = (*rows)(nil)
+
+// database/sql reaches caduceus only through the connection string, so a
+// statement cache turned off there must stay off: behind PgBouncer in
+// transaction mode, without max_prepared_statements, a kept statement fails
+// with "prepared statement does not exist".
+func TestOpenConnectorReadsOptions(t *testing.T) {
+	connector, err := Driver{}.OpenConnector("postgres://u@db/app?sslmode=disable&statement_cache_capacity=0")
+	if err != nil {
+		t.Fatalf("OpenConnector() = %v", err)
+	}
+	if got := connector.(*Connector).options.StatementCacheCapacity; got != -1 {
+		t.Fatalf("StatementCacheCapacity = %d, want -1", got)
+	}
+	if _, err := (Driver{}).OpenConnector("postgres://u@db/app?default_query_exec_mode=fast"); !errors.Is(err, wire.ErrInvalidConnString) {
+		t.Fatalf("bad mode: err = %v, want ErrInvalidConnString", err)
+	}
+}

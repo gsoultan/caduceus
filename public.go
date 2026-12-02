@@ -12,13 +12,19 @@ import (
 //
 // connString is a URL (postgres://user:pass@host:port/db?sslmode=require) or
 // key=value pairs, and the PG* environment variables and the password file fill
-// in what it leaves out, as they do for libpq.
+// in what it leaves out, as they do for libpq. statement_cache_capacity,
+// description_cache_capacity and default_query_exec_mode in it are read as
+// ParseOptions reads them, for each field options leaves at zero.
 func Connect(ctx context.Context, connString string, options Options) (*Conn, error) {
 	config, err := wire.ParseConfig(connString)
 	if err != nil {
 		return nil, err
 	}
-	return ConnectConfig(ctx, config, options)
+	parsed, err := ParseOptions(connString)
+	if err != nil {
+		return nil, err
+	}
+	return ConnectConfig(ctx, config, options.over(parsed))
 }
 
 // ConnectConfig connects with a parsed configuration. A pool that opens many

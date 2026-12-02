@@ -92,8 +92,9 @@ const (
 // ParsePoolConfig parses a connection string as wire.ParseConfig does, and
 // reads pool_max_conns, pool_min_conns, pool_max_conn_lifetime,
 // pool_max_conn_idle_time and pool_health_check_period from it as pgxpool
-// did. Durations are Go durations, such as 30m. The rest of the pool's
-// settings are left at zero, for the defaults.
+// did. Durations are Go durations, such as 30m. Options are read as
+// ParseOptions reads them. The rest of the pool's settings are left at zero,
+// for the defaults.
 func ParsePoolConfig(connString string) (*PoolConfig, error) {
 	conn, err := wire.ParseConfig(connString)
 	if err != nil {
@@ -103,7 +104,11 @@ func ParsePoolConfig(connString string) (*PoolConfig, error) {
 	if err != nil {
 		return nil, err
 	}
-	config := &PoolConfig{ConnConfig: conn}
+	options, err := ParseOptions(connString)
+	if err != nil {
+		return nil, err
+	}
+	config := &PoolConfig{ConnConfig: conn, Options: options}
 	for key, dst := range map[string]*int32{keyPoolMaxConns: &config.MaxConns, keyPoolMinConns: &config.MinConns} {
 		if v, ok := settings[key]; ok {
 			n, err := strconv.ParseInt(v, 10, 32)
