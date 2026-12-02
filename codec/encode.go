@@ -3,6 +3,7 @@
 package codec
 
 import (
+	"database/sql/driver"
 	"encoding"
 	"encoding/binary"
 	"encoding/hex"
@@ -26,7 +27,8 @@ import (
 // a string is accepted wherever PostgreSQL would accept it as a literal — for a
 // bytea that means its hex form, \x0102, as in SQL.
 //
-// arg may also be a BinaryParam, which writes itself in binary, a Valuer, an
+// arg may also be a BinaryParam, which writes itself in binary, a Valuer or a
+// database/sql driver.Valuer, an
 // encoding.TextMarshaler, a pointer (nil
 // is NULL), a named type of a basic kind, a slice for an array type, and for
 // json and jsonb any value encoding/json can marshal.
@@ -108,7 +110,12 @@ func Encode(dst []byte, oid uint32, arg any) ([]byte, int16, bool, error) {
 		dst, null, err := v.encodeColumn(dst, oid)
 		return dst, 0, null, err
 	case Valuer:
-		return encodeValuer(dst, oid, v)
+		return encodeValuer(dst, oid, v, v.Value)
+	case driver.Valuer:
+		// Its Value returns a driver.Value, a type of its own, so it is not a
+		// Valuer. Without this case an sql.NullString reached the reflection
+		// path and the server as JSON.
+		return encodeValuer(dst, oid, v, func() (any, error) { return v.Value() })
 	case net.HardwareAddr:
 		if v == nil {
 			return dst, 0, true, nil
@@ -244,20 +251,30 @@ func encodeDuration(dst []byte, oid uint32, d time.Duration) ([]byte, int16, boo
 	return append(dst, " microseconds"...), 0, false, nil
 }
 
-func encodeValuer(dst []byte, oid uint32, valuer Valuer) ([]byte, int16, bool, error) {
+func encodeValuer(dst []byte, oid uint32, valuer any, valueOf func() (any, error)) ([]byte, int16, bool, error) {
 	// A nil pointer whose Value method has a value receiver would panic when
 	// called, so it is NULL.
 	if isNilPointer(valuer) {
 		return dst, 0, true, nil
 	}
-	value, err := valuer.Value()
+	value, err := valueOf()
 	if err != nil {
 		return dst, 0, false, err
 	}
-	if _, again := value.(Valuer); again {
+	if isValuer(value) {
 		return dst, 0, false, fmt.Errorf("caduceus/codec: %T.Value returned another Valuer", valuer)
 	}
 	return Encode(dst, oid, value)
+}
+
+// isValuer reports whether value supplies its own value, as either kind of
+// Valuer does.
+func isValuer(value any) bool {
+	switch value.(type) {
+	case Valuer, driver.Valuer:
+		return true
+	}
+	return false
 }
 
 func isNilPointer(arg any) bool {
