@@ -15,8 +15,9 @@ func relationMessage(id uint32, namespace, name string, columns ...string) []byt
 	out = append(append(out, name...), 0)
 	out = append(out, 'd')
 	out = binary.BigEndian.AppendUint16(out, uint16(len(columns)))
-	for _, column := range columns {
-		out = append(out, 0)
+	for i, column := range columns {
+		// The first column is the key, as the replica identity names it.
+		out = append(out, map[bool]byte{true: 1, false: 0}[i == 0])
 		out = append(append(out, column...), 0)
 		out = binary.BigEndian.AppendUint32(out, 25)
 		out = binary.BigEndian.AppendUint32(out, 0xFFFFFFFF)
@@ -196,7 +197,7 @@ func TestStreamMessages(t *testing.T) {
 	xlog = binary.BigEndian.AppendUint64(xlog, micros)
 	xlog = append(xlog, "BODY"...)
 	record, err := ParseXLogData(xlog)
-	if err != nil || record.Start != 100 || record.ServerEnd != 200 || !record.ServerTime.Equal(now) || string(record.Data) != "BODY" || record.End() != 104 {
+	if err != nil || record.Start != 100 || record.ServerEnd != 200 || !record.ServerTime.Equal(now) || string(record.Data) != "BODY" {
 		t.Fatalf("ParseXLogData = %+v, %v", record, err)
 	}
 	if _, err := ParseXLogData(xlog[:25]); !errors.Is(err, ErrMalformed) {

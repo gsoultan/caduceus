@@ -4,9 +4,17 @@ package replication
 
 import "time"
 
-// WALRecord is an XLogData message: one WAL record and where it sits.
+// WALRecord is an XLogData message: one decoded message and where it sits.
+//
+// Start is a WAL position, but Data is the decoded message, not the WAL: its
+// length says nothing about how far the WAL moved, so Start plus len(Data) is
+// not a position at all. Confirming it once let the server skip transactions
+// that had not been processed. The position to confirm is a Commit's
+// TransactionEndLSN, once every change before it is handled; Decoder.CommitEnd
+// reports it.
 type WALRecord struct {
-	// Start is where the record begins in the WAL.
+	// Start is where the record begins in the WAL. For a Commit it is the end of
+	// the commit record, the same as the message's TransactionEndLSN.
 	Start LSN
 	// ServerEnd is the end of the WAL on the server when it was sent.
 	ServerEnd LSN
@@ -15,10 +23,6 @@ type WALRecord struct {
 	// Data is the record itself, aliasing the message it was parsed from.
 	Data []byte
 }
-
-// End is the position just past the record, the one to confirm once it is
-// handled.
-func (w WALRecord) End() LSN { return w.Start + LSN(len(w.Data)) }
 
 // ParseXLogData parses a CopyData body whose first byte is XLogData.
 func ParseXLogData(body []byte) (WALRecord, error) {

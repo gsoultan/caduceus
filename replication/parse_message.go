@@ -141,7 +141,7 @@ func (r *reader) relation(xid uint32) Message {
 func (r *reader) truncate(xid uint32) Message {
 	count := int(r.uint32())
 	m := &TruncateMessage{Xid: xid, Option: r.byte()}
-	if r.err == nil && count > len(r.data)/4 {
+	if r.err != nil || count > len(r.data)/4 {
 		r.err = ErrMalformed
 		return nil
 	}

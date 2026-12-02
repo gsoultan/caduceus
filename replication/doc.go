@@ -5,6 +5,8 @@
 //
 // It holds no connection. Start a stream with wire.Conn.StartCopyBoth, feed
 // each CopyData body to ParseXLogData or ParseKeepalive by its first byte, hand
-// each XLogData record to a Decoder, and confirm progress with
-// AppendStandbyStatus wrapped in wire.AppendCopyData.
+// each XLogData record to a Decoder, and once the changes of a transaction are
+// handled confirm the Decoder's CommitEnd with SendStandbyStatusUpdate. Confirm
+// nothing else: the server resends, on the next start, only the transactions
+// whose commit lies at or past the confirmed position.
 package replication
