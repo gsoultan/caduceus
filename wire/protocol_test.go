@@ -356,3 +356,28 @@ func TestConnectRefusesAHugeMessageBeforeLogin(t *testing.T) {
 		t.Fatalf("allocated %d MiB for a header", grown>>20)
 	}
 }
+
+// A NUL byte ends a string in the startup packet, and what followed it was
+// read as parameters of their own: a user name could carry
+// replication=database into a connection that never asked for one.
+func TestConnectRefusesANulInTheStartupPacket(t *testing.T) {
+	server := newStartupServer(t, func(ProtocolVersion, int) []byte { return loggedIn(4) })
+	for name, set := range map[string]func(*Config){
+		"user":     func(c *Config) { c.User = "u\x00replication\x00database" },
+		"database": func(c *Config) { c.Database = "db\x00replication\x00database" },
+		"value":    func(c *Config) { c.RuntimeParams = map[string]string{"application_name": "a\x00replication\x00database"} },
+		"name":     func(c *Config) { c.RuntimeParams = map[string]string{"replication\x00database\x00x": "y"} },
+	} {
+		config := server.config(t, "")
+		set(config)
+		if _, err := Connect(t.Context(), config); !errors.Is(err, ErrInvalidConnString) {
+			t.Errorf("%s: Connect = %v, want ErrInvalidConnString", name, err)
+		}
+	}
+	if got := server.versionsAsked(); len(got) != 0 {
+		t.Errorf("%d startup packets were sent", len(got))
+	}
+	if _, err := ParseConfig("postgres://u%00replication%00database@127.0.0.1/db"); !errors.Is(err, ErrInvalidConnString) {
+		t.Errorf("ParseConfig = %v, want ErrInvalidConnString", err)
+	}
+}

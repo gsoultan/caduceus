@@ -257,11 +257,32 @@ func (c *Config) validAuth() error {
 	if _, err := parseRequireAuth(c.RequireAuth); err != nil {
 		return err
 	}
+	if err := c.validStartup(); err != nil {
+		return err
+	}
 	switch c.ChannelBinding {
 	case "", "disable", "prefer", "require":
 		return nil
 	}
 	return fmt.Errorf("%w: channel_binding %q is not one of disable, prefer, require", ErrInvalidConnString, c.ChannelBinding)
+}
+
+// validStartup refuses a NUL byte in what the startup packet carries: it
+// ends a string there, and what follows would be read as more parameters,
+// replication=database among them, that the program never set.
+func (c *Config) validStartup() error {
+	if strings.IndexByte(c.User, 0) >= 0 {
+		return fmt.Errorf("%w: the user name holds a NUL byte", ErrInvalidConnString)
+	}
+	if strings.IndexByte(c.Database, 0) >= 0 {
+		return fmt.Errorf("%w: the database name holds a NUL byte", ErrInvalidConnString)
+	}
+	for name, value := range c.RuntimeParams {
+		if strings.IndexByte(name, 0) >= 0 || strings.IndexByte(value, 0) >= 0 {
+			return fmt.Errorf("%w: runtime parameter %q holds a NUL byte", ErrInvalidConnString, name)
+		}
+	}
+	return nil
 }
 
 // servers is where to connect, in order: Host and Port, then each fallback,
