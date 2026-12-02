@@ -13,6 +13,13 @@ type Decoder struct {
 	relations map[uint32]*Relation
 	current   Transaction
 	commitEnd LSN
+
+	// The stream DecodeEvent is inside, if any: the top-level transaction
+	// whose chunk it is.
+	inStream  bool
+	streamXID uint32
+	// The rows of the last Event, reused by the next.
+	before, after []TupleColumn
 }
 
 // NewDecoder returns a Decoder that knows no relations yet.
@@ -43,7 +50,11 @@ func (d *Decoder) CommitEnd() LSN { return d.commitEnd }
 // after a Commit, CommitEnd says what may be confirmed. Origin, Type, Truncate
 // and logical decoding messages carry no row change and are skipped, as is a
 // change to a relation the stream never described. A streamed or two-phase
-// transaction's messages return ErrUnsupportedMessage.
+// transaction's messages return ErrUnsupportedMessage: DecodeEvent decodes
+// streamed ones, and is the faster path, allocating nothing.
+//
+// A value is the string of its bytes whatever its format, so with Binary on
+// it is the type's binary form; Relation.Types names the type to decode it.
 func (d *Decoder) Decode(record []byte) (Change, bool, error) {
 	if len(record) == 0 {
 		return Change{}, false, ErrMalformed

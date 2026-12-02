@@ -96,65 +96,17 @@ func BenchmarkCDCDrain(b *testing.B) {
 	}
 	defer sql.Close(ctx)
 
+	// ParseMessage, as before; DecodeEvent, the allocation-free path; and
+	// DecodeEvent with values sent in binary, which spares the server the text
+	// output functions and, for numbers and times, the wire some bytes.
 	b.Run("caduceus", func(b *testing.B) {
-		var d drain
-		for range b.N {
-			config, err := wire.ParseConfig(url)
-			if err != nil {
-				b.Fatal(err)
-			}
-			config.RuntimeParams["replication"] = "database"
-			walsender, err := wire.Connect(ctx, config)
-			if err != nil {
-				b.Fatal(err)
-			}
-			slot, publication := backlog(b, ctx, sql, func(slot string) {
-				if _, err := replication.CreateReplicationSlot(ctx, walsender, slot, "pgoutput", replication.SlotOptions{Temporary: true, Snapshot: "noexport"}); err != nil {
-					b.Fatal(err)
-				}
-			})
-			args := replication.PgoutputOptions{ProtoVersion: 1, Publications: []string{publication}}.Args()
-			if err := replication.StartReplication(ctx, walsender, slot, 0, replication.StartOptions{PluginArgs: args}); err != nil {
-				b.Fatal(err)
-			}
-			stop := d.start()
-			var commitEnd replication.LSN
-			changes, confirmed := 0, time.Now()
-			for changes < 2*cdcRows {
-				_ = walsender.NetConn().SetReadDeadline(time.Now().Add(30 * time.Second))
-				kind, body, err := walsender.Receive()
-				if err != nil {
-					b.Fatal(err)
-				}
-				if kind != wire.MsgCopyData || len(body) == 0 || body[0] == replication.PrimaryKeepalive {
-					continue
-				}
-				record, err := replication.ParseXLogData(body)
-				if err != nil {
-					b.Fatal(err)
-				}
-				message, err := replication.ParseMessage(record.Data, false)
-				if err != nil {
-					b.Fatal(err)
-				}
-				switch m := message.(type) {
-				case *replication.InsertMessage, *replication.UpdateMessage:
-					changes++
-				case *replication.CommitMessage:
-					commitEnd = m.TransactionEndLSN
-				}
-				if time.Since(confirmed) > time.Second {
-					if err := replication.SendStandbyStatusUpdate(ctx, walsender, replication.StandbyStatusUpdate{WALWritePosition: commitEnd, WALFlushPosition: commitEnd, WALApplyPosition: commitEnd}); err != nil {
-						b.Fatal(err)
-					}
-					confirmed = time.Now()
-				}
-			}
-			stop()
-			d.changes += changes
-			_ = walsender.Close(ctx)
-		}
-		d.report(b)
+		drainCaduceus(b, ctx, sql, url, replication.PgoutputOptions{ProtoVersion: 1}, false)
+	})
+	b.Run("caduceus-event", func(b *testing.B) {
+		drainCaduceus(b, ctx, sql, url, replication.PgoutputOptions{ProtoVersion: 1}, true)
+	})
+	b.Run("caduceus-event-binary", func(b *testing.B) {
+		drainCaduceus(b, ctx, sql, url, replication.PgoutputOptions{ProtoVersion: 2, Binary: true, Streaming: "on"}, true)
 	})
 
 	b.Run("pglogrepl", func(b *testing.B) {
@@ -221,4 +173,81 @@ func replicationParam(url string) string {
 		return "&replication=database"
 	}
 	return "?replication=database"
+}
+
+// drainCaduceus drains a backlog through caduceus, with ParseMessage or, with
+// event, DecodeEvent.
+func drainCaduceus(b *testing.B, ctx context.Context, sql *caduceus.Conn, url string, options replication.PgoutputOptions, event bool) {
+	var d drain
+	for range b.N {
+		config, err := wire.ParseConfig(url)
+		if err != nil {
+			b.Fatal(err)
+		}
+		config.RuntimeParams["replication"] = "database"
+		walsender, err := wire.Connect(ctx, config)
+		if err != nil {
+			b.Fatal(err)
+		}
+		slot, publication := backlog(b, ctx, sql, func(slot string) {
+			if _, err := replication.CreateReplicationSlot(ctx, walsender, slot, "pgoutput", replication.SlotOptions{Temporary: true, Snapshot: "noexport"}); err != nil {
+				b.Fatal(err)
+			}
+		})
+		options.Publications = []string{publication}
+		if err := replication.StartReplication(ctx, walsender, slot, 0, replication.StartOptions{PluginArgs: options.Args()}); err != nil {
+			b.Fatal(err)
+		}
+		decoder := replication.NewDecoder()
+		stop := d.start()
+		var commitEnd replication.LSN
+		changes, confirmed := 0, time.Now()
+		for changes < 2*cdcRows {
+			_ = walsender.NetConn().SetReadDeadline(time.Now().Add(30 * time.Second))
+			kind, body, err := walsender.Receive()
+			if err != nil {
+				b.Fatal(err)
+			}
+			if kind != wire.MsgCopyData || len(body) == 0 || body[0] == replication.PrimaryKeepalive {
+				continue
+			}
+			record, err := replication.ParseXLogData(body)
+			if err != nil {
+				b.Fatal(err)
+			}
+			if event {
+				e, err := decoder.DecodeEvent(record.Data)
+				if err != nil {
+					b.Fatal(err)
+				}
+				switch e.Kind {
+				case replication.EventChange:
+					changes++
+				case replication.EventCommit, replication.EventStreamCommit:
+					commitEnd = e.CommitEnd
+				}
+			} else {
+				message, err := replication.ParseMessage(record.Data, false)
+				if err != nil {
+					b.Fatal(err)
+				}
+				switch m := message.(type) {
+				case *replication.InsertMessage, *replication.UpdateMessage:
+					changes++
+				case *replication.CommitMessage:
+					commitEnd = m.TransactionEndLSN
+				}
+			}
+			if time.Since(confirmed) > time.Second {
+				if err := replication.SendStandbyStatusUpdate(ctx, walsender, replication.StandbyStatusUpdate{WALWritePosition: commitEnd, WALFlushPosition: commitEnd, WALApplyPosition: commitEnd}); err != nil {
+					b.Fatal(err)
+				}
+				confirmed = time.Now()
+			}
+		}
+		stop()
+		d.changes += changes
+		_ = walsender.Close(ctx)
+	}
+	d.report(b)
 }
