@@ -45,6 +45,9 @@ type Conn struct {
 	// exactly where it was and the connection usable.
 	rbuf       []byte
 	rpos, rend int
+	// loggingIn is the login in progress, whose messages are held to
+	// maxLoginMessageSize: the server has proved nothing yet.
+	loggingIn bool
 	// streaming is a last read that filled the buffer and brought at least
 	// half of it, which means more was waiting than there was room for. got
 	// is how much the exchange in hand has read, as far as it matters, and

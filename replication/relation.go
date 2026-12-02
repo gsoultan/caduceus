@@ -9,6 +9,10 @@ type Relation struct {
 	Namespace string
 	Name      string
 	Columns   []string
+	// Key says, for each column, whether it is in the replica identity. Under
+	// REPLICA IDENTITY DEFAULT or USING INDEX the old row of an update or
+	// delete holds only those columns.
+	Key []bool
 }
 
 // parseRelation reads a Relation message after its type byte.
@@ -18,9 +22,10 @@ func parseRelation(body []byte) (*Relation, error) {
 	if r.err != nil {
 		return nil, r.err
 	}
-	rel := &Relation{ID: m.RelationID, Namespace: m.Namespace, Name: m.RelationName, Columns: make([]string, len(m.Columns))}
+	rel := &Relation{ID: m.RelationID, Namespace: m.Namespace, Name: m.RelationName, Columns: make([]string, len(m.Columns)), Key: make([]bool, len(m.Columns))}
 	for i, column := range m.Columns {
 		rel.Columns[i] = column.Name
+		rel.Key[i] = column.Flags&1 != 0
 	}
 	return rel, nil
 }

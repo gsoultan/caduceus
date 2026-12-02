@@ -49,6 +49,7 @@ func (c *Conn) fullAnswer(nonce []byte, ask bool) ([]byte, error) {
 	if !c.config.AllowPublicKeyRetrieval {
 		return nil, errors.New("mysql: logging in without TLS needs the server's public key: use TLS, set ServerPublicKey, or set AllowPublicKeyRetrieval")
 	}
+	c.keyAsked = true
 	if ask {
 		return []byte{1}, nil
 	}
@@ -109,7 +110,14 @@ func (c *Conn) moreData(plugin string, nonce, data []byte) error {
 	case plugin == pluginCachingSHA2 && len(data) == 1 && data[0] == 4:
 		return c.fullLogin(nonce)
 	case plugin == pluginCachingSHA2 || plugin == pluginSHA256:
-		// The server's public key, asked for with 0x02 or 0x01.
+		// The server's public key, asked for with 0x02 or 0x01. One the client
+		// did not ask for is refused: the password used to be encrypted to any
+		// key a server sent, so whoever stood between the two could send their
+		// own and read the password, whatever AllowPublicKeyRetrieval said.
+		if !c.keyAsked {
+			return c.fail(errors.New("mysql: the server sent a public key the client did not ask for"))
+		}
+		c.keyAsked = false
 		encrypted, err := encryptPassword(nonce, c.config.Password, data)
 		if err != nil {
 			return err

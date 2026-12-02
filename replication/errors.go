@@ -11,3 +11,10 @@ var ErrMalformed = errors.New("caduceus/replication: malformed replication messa
 
 // ErrLSNFormat is text that is not an LSN in the server's "X/Y" notation.
 var ErrLSNFormat = errors.New("caduceus/replication: LSN must be two hexadecimal halves separated by '/'")
+
+// ErrUnsupportedMessage is a pgoutput message the Decoder does not decode: a
+// streamed or two-phase transaction's, which only arrive when the stream was
+// started with Streaming or TwoPhase. Decoding them as ordinary changes read
+// the transaction id as the relation id and lost every change, so the Decoder
+// refuses them; ParseMessage parses them all.
+var ErrUnsupportedMessage = errors.New("caduceus/replication: the Decoder does not decode streamed or two-phase transactions; parse them with ParseMessage")

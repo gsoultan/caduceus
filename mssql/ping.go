@@ -32,6 +32,7 @@ func (c *Conn) Ping(ctx context.Context) error {
 func (c *Conn) ResetSession() {
 	c.reset = true
 	c.begin = ""
+	c.txOpen, c.aborted = false, false
 	if c.cache != nil {
 		c.cache.all()
 	}

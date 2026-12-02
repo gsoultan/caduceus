@@ -323,3 +323,46 @@ func TestSSLKeyLogFile(t *testing.T) {
 func conninfo(path string) string {
 	return "'" + strings.ReplaceAll(strings.ReplaceAll(path, `\`, `\\`), "'", `\'`) + "'"
 }
+
+// sslrootcert=system trusts every root the system does, under which a check
+// of the chain alone takes any certificate a public authority signed, for
+// any name, as the server's. libpq makes it verify-full; it was taken with
+// require and verify-ca as they were, and with no sslmode as prefer.
+func TestSystemRootsNeedVerifyFull(t *testing.T) {
+	for _, mode := range []string{"disable", "allow", "prefer", "require", "verify-ca"} {
+		if _, err := ParseConfig("host=a user=u sslrootcert=system sslmode=" + mode); !errors.Is(err, ErrInvalidConnString) {
+			t.Errorf("sslmode=%s: ParseConfig = %v, want ErrInvalidConnString", mode, err)
+		}
+	}
+	for _, settings := range []string{"sslrootcert=system", "sslrootcert=system sslmode=verify-full"} {
+		config, err := ParseConfig("host=a user=u " + settings)
+		if err != nil {
+			t.Fatalf("%s: %v", settings, err)
+		}
+		if config.TLSConfig == nil || config.TLSConfig.InsecureSkipVerify || config.TLSFallback {
+			t.Errorf("%s: not verify-full: %+v, fallback %v", settings, config.TLSConfig, config.TLSFallback)
+		}
+	}
+}
+
+// sslsni=0 sends no name, and so left crypto/tls none to check the
+// certificate against: verify-full failed every connection, a good
+// certificate's too. The name is now checked without being sent.
+func TestVerifyFullWithoutSNI(t *testing.T) {
+	dir := t.TempDir()
+	ca := newAuthority(t, "test root")
+	root := ca.rootFile(t, dir)
+	server := &tls.Config{Certificates: []tls.Certificate{ca.issue(t, 1, false)}}
+	base := "sslmode=verify-full sslsni=0 sslrootcert=" + conninfo(root)
+	if err := connectTLS(t, server, base); !reached(err) {
+		t.Fatalf("a certificate for localhost: %v", err)
+	}
+	_, port, _ := tlsServer(t, server)
+	config, err := ParseConfig("host=127.0.0.1 port=" + port + " user=u connect_timeout=5 " + base)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Connect(t.Context(), config); err == nil || reached(err) {
+		t.Fatalf("a certificate for localhost, dialled as 127.0.0.1: %v", err)
+	}
+}

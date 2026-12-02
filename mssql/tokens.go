@@ -132,9 +132,15 @@ func (c *Conn) envChange() error {
 	case envBeginTran:
 		if len(b) >= 10 && b[1] == 8 {
 			copy(c.tx[:], b[2:10])
+			c.began = true
 		}
-	case envCommitTran, envRollbackTran, envDefectTran:
+	case envCommitTran:
 		c.tx = [8]byte{}
+	case envRollbackTran, envDefectTran:
+		c.tx = [8]byte{}
+		// Rolled back under an open Tx, not by it: what runs next would
+		// run outside the transaction, and Commit would keep only that.
+		c.aborted = c.txOpen
 	}
 	return nil
 }

@@ -16,6 +16,9 @@ func (c *Conn) enter(ctx context.Context) error {
 	if c.open {
 		return ErrConnBusy
 	}
+	if c.aborted {
+		return ErrTxAborted
+	}
 	return c.watcher.start(ctx, c.netConn)
 }
 

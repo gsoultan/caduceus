@@ -467,9 +467,9 @@ func (c *Config) encryption(settings map[string]string) error {
 // hostTLS is the TLS configuration for one host, checked against its name,
 // and whether plaintext is allowed if TLS is not to be had.
 func hostTLS(host string, settings map[string]string) (*tls.Config, bool, error) {
-	mode := settings["sslmode"]
-	if mode == "" {
-		mode = "prefer"
+	mode, err := sslMode(settings)
+	if err != nil {
+		return nil, false, err
 	}
 	if mode == "disable" || mode == "allow" || (&Config{Host: host}).unix() {
 		return nil, false, validMode(mode)
@@ -499,7 +499,7 @@ func hostTLS(host string, settings map[string]string) (*tls.Config, bool, error)
 	if err := loadRoots(config, rootFile); err != nil {
 		return nil, false, err
 	}
-	if err := verification(config, mode, settings); err != nil {
+	if err := verification(config, mode, host, settings); err != nil {
 		return nil, false, err
 	}
 	if err := clientCertificate(config, settings); err != nil {
@@ -523,6 +523,25 @@ func (c *Config) negotiation(settings map[string]string) error {
 		return nil
 	}
 	return fmt.Errorf("%w: sslnegotiation %q is not one of postgres, direct", ErrInvalidConnString, settings["sslnegotiation"])
+}
+
+// sslMode is the sslmode in force. sslrootcert=system, as in libpq, makes
+// verify-full the default and refuses anything weaker: the system's roots
+// vouch for every name a public authority ever signed, so a check of the
+// chain alone would take any of them for the server.
+func sslMode(settings map[string]string) (string, error) {
+	mode := settings["sslmode"]
+	if settings["sslrootcert"] != "system" {
+		if mode == "" {
+			mode = "prefer"
+		}
+		return mode, nil
+	}
+	switch mode {
+	case "", "verify-full":
+		return "verify-full", nil
+	}
+	return "", fmt.Errorf("%w: sslrootcert=system needs sslmode=verify-full, not %q", ErrInvalidConnString, mode)
 }
 
 func validMode(mode string) error {
@@ -600,9 +619,9 @@ func decryptKey(keyPEM []byte, password string) ([]byte, error) {
 
 // verification sets how the server's certificate is checked: not at all
 // where config skips it, which reads no revocation list, as libpq does not;
-// its chain alone, short of verify-full; or chain and name. sslcrl and
-// sslcrldir are consulted in either of the last two.
-func verification(config *tls.Config, mode string, settings map[string]string) error {
+// its chain alone, short of verify-full; or chain and name, host's. sslcrl
+// and sslcrldir are consulted in either of the last two.
+func verification(config *tls.Config, mode, host string, settings map[string]string) error {
 	if config.InsecureSkipVerify {
 		return nil
 	}
@@ -612,17 +631,22 @@ func verification(config *tls.Config, mode string, settings map[string]string) e
 	}
 	switch {
 	case mode != "verify-full":
-		verifyChainOnly(config, revoked)
+		verifyChain(config, revoked, "")
+	case config.ServerName == "":
+		// sslsni=0 sends no name, which leaves the standard library none
+		// to check either: the name is checked here instead.
+		verifyChain(config, revoked, host)
 	case revoked != nil:
 		config.VerifyConnection = func(state tls.ConnectionState) error { return revoked.check(state.VerifiedChains) }
 	}
 	return nil
 }
 
-// verifyChainOnly makes a configuration check that the server's certificate
-// descends from a trusted root without checking the name on it: libpq's
-// verify-ca. crypto/tls has no such mode, so the check is done by hand.
-func verifyChainOnly(config *tls.Config, revoked *revocations) {
+// verifyChain makes a configuration check by hand that the server's
+// certificate descends from a trusted root, and is for name unless that is
+// empty. Without a name it is libpq's verify-ca, which crypto/tls has no mode
+// for; with one, verify-full where no name is sent for crypto/tls to check.
+func verifyChain(config *tls.Config, revoked *revocations, name string) {
 	roots := config.RootCAs
 	config.InsecureSkipVerify = true
 	config.VerifyPeerCertificate = func(raw [][]byte, _ [][]*x509.Certificate) error {
@@ -641,7 +665,7 @@ func verifyChainOnly(config *tls.Config, revoked *revocations) {
 		for _, certificate := range certificates[1:] {
 			intermediates.AddCert(certificate)
 		}
-		chains, err := certificates[0].Verify(x509.VerifyOptions{Roots: roots, Intermediates: intermediates})
+		chains, err := certificates[0].Verify(x509.VerifyOptions{Roots: roots, Intermediates: intermediates, DNSName: name})
 		if err != nil || revoked == nil {
 			return err
 		}

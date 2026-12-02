@@ -50,6 +50,11 @@ var (
 	// ErrInTransaction is returned by Begin on a connection that already has
 	// a transaction open.
 	ErrInTransaction = errors.New("mssql: a transaction is already open on the connection")
+	// ErrTxAborted is returned by a call in a transaction the server ended on
+	// its own, as an error under XACT_ABORT or a deadlock rolls one back.
+	// Nothing of the transaction was kept; Commit returns it too, and
+	// Rollback, which has nothing left to do, returns nil.
+	ErrTxAborted = errors.New("mssql: the server rolled the transaction back")
 	// ErrMalformed is returned when the server sends what the protocol does
 	// not allow. The connection is closed.
 	ErrMalformed = errors.New("mssql: malformed reply")

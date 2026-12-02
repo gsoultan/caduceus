@@ -47,7 +47,7 @@ func (r *Rows) Next() bool {
 	case isEOF(p):
 		r.end(p)
 		return false
-	case p[0] == headerErr:
+	case firstByte(p) == headerErr:
 		r.stop(parseError(p))
 		return false
 	}

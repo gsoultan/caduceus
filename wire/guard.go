@@ -24,6 +24,9 @@ type Guard struct {
 	// keep is Config.CancelDelay in force: a context that ends cancels the
 	// statement and lets the exchange read on, rather than closing.
 	keep bool
+	// cancel is what the context's ending set off under keep, which Done
+	// waits for before the connection goes on to its next exchange.
+	cancel *pendingCancel
 }
 
 // Watch starts guarding an exchange with ctx. If ctx ends while a read or write
@@ -37,14 +40,9 @@ func (c *Conn) Watch(ctx context.Context) Guard {
 		// outlives it by up to delay, reading the server's answer to the
 		// cancel. The socket's deadline is set when the context ends.
 		g.keep = true
-		g.stop = context.AfterFunc(ctx, func() {
-			_ = c.netConn.SetDeadline(time.Now().Add(delay))
-			go func() {
-				cctx, cancel := context.WithTimeout(context.Background(), cancelTimeout)
-				defer cancel()
-				_ = c.CancelRequest(cctx)
-			}()
-		})
+		pending := &pendingCancel{finished: make(chan struct{})}
+		g.cancel = pending
+		g.stop = context.AfterFunc(ctx, func() { pending.run(c, delay) })
 		return g
 	}
 	if deadline, ok := ctx.Deadline(); ok {
@@ -87,7 +85,12 @@ func (g Guard) Done(err error) error {
 // done is Done without marking the error.
 func (g Guard) done(err error) error {
 	fired := g.stop != nil && !g.stop()
-	if g.keep && fired && !g.conn.overdue.Load() {
+	if g.keep && fired {
+		// Neither the cancel nor the deadline set with it may outlast the
+		// exchange: the next one would be cancelled, or cut short.
+		<-g.cancel.finished
+	}
+	if g.keep && fired && !g.conn.overdue.Load() && g.cancel.err == nil {
 		// The server answered the cancel within CancelDelay, so the stream is
 		// at a boundary and the connection is kept.
 		if !g.conn.closed.Load() {

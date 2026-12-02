@@ -12,6 +12,7 @@ import "encoding/binary"
 type Decoder struct {
 	relations map[uint32]*Relation
 	current   Transaction
+	commitEnd LSN
 }
 
 // NewDecoder returns a Decoder that knows no relations yet.
@@ -28,11 +29,21 @@ func (d *Decoder) Relation(id uint32) (*Relation, bool) {
 // Transaction returns the transaction the stream is in.
 func (d *Decoder) Transaction() Transaction { return d.current }
 
+// CommitEnd returns the TransactionEndLSN of the last Commit decoded, or 0
+// before the first. It is the position to confirm in a standby status update
+// once every change before that Commit is handled: on a restart the server
+// resends every transaction whose commit lies at or past it. A change's own
+// record position is never safe to confirm, because pgoutput sends
+// transactions in commit order and an earlier-starting one may still follow.
+func (d *Decoder) CommitEnd() LSN { return d.commitEnd }
+
 // Decode decodes one pgoutput message and reports whether it was a row change.
 //
-// Begin and Relation update the decoder's state and are not changes. Commit,
-// Origin, Type, Truncate and the rest carry no row change and are skipped, as
-// is a change to a relation the stream never described.
+// Begin, Relation and Commit update the decoder's state and are not changes;
+// after a Commit, CommitEnd says what may be confirmed. Origin, Type, Truncate
+// and logical decoding messages carry no row change and are skipped, as is a
+// change to a relation the stream never described. A streamed or two-phase
+// transaction's messages return ErrUnsupportedMessage.
 func (d *Decoder) Decode(record []byte) (Change, bool, error) {
 	if len(record) == 0 {
 		return Change{}, false, ErrMalformed
@@ -46,6 +57,19 @@ func (d *Decoder) Decode(record []byte) (Change, bool, error) {
 		}
 		d.current = tx
 		return Change{}, false, nil
+
+	case msgCommit:
+		r := reader{data: body}
+		m, _ := r.message(msgCommit, false).(*CommitMessage)
+		if r.err != nil {
+			return Change{}, false, r.err
+		}
+		d.commitEnd = m.TransactionEndLSN
+		return Change{}, false, nil
+
+	case msgStreamStart, msgStreamStop, msgStreamCommit, msgStreamAbort,
+		msgBeginPrepare, msgPrepare, msgCommitPrepared, msgRollbackPrepared, msgStreamPrepare:
+		return Change{}, false, ErrUnsupportedMessage
 
 	case msgRelation:
 		rel, err := parseRelation(body)
@@ -104,13 +128,17 @@ func (r *reader) tupleAfter(rel *Relation, marker byte) map[string]any {
 		r.err = ErrMalformed
 		return nil
 	}
-	return r.tuple(rel)
+	return r.tuple(rel, marker == tupleKey)
 }
 
 // tuple decodes a tuple into a freshly allocated column map, which is handed
 // to the caller outright. Recycling these maps silently cleared them under any
 // consumer that kept a change past its loop iteration.
-func (r *reader) tuple(rel *Relation) map[string]any {
+//
+// keyOnly is for an old row sent as the replica identity's key: pgoutput sends
+// every other column of it as NULL, which used to reach the caller as an old
+// value of NULL. Those columns are left out instead, as unknown.
+func (r *reader) tuple(rel *Relation, keyOnly bool) map[string]any {
 	count := int(r.uint16())
 	if r.err != nil {
 		return nil
@@ -127,6 +155,9 @@ func (r *reader) tuple(rel *Relation) map[string]any {
 		}
 		if i >= len(rel.Columns) {
 			// More columns than the relation named: what cannot be named is dropped.
+			continue
+		}
+		if keyOnly && !rel.Key[i] {
 			continue
 		}
 		name := rel.Columns[i]

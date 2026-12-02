@@ -192,6 +192,11 @@ func valuer(v any) (any, bool) {
 	if !ok {
 		return nil, false
 	}
+	// A nil pointer to a Valuer with a value receiver, a nil *sql.NullString,
+	// would panic in Value: it is NULL, as database/sql takes it.
+	if rv := reflect.ValueOf(v); rv.Kind() == reflect.Pointer && rv.IsNil() {
+		return nil, true
+	}
 	x, err := dv.Value()
 	if err != nil {
 		return nil, false

@@ -17,6 +17,9 @@ type okPacket struct {
 // a result.
 func parseOK(p []byte) (okPacket, bool) {
 	var ok okPacket
+	if len(p) == 0 {
+		return ok, false
+	}
 	rest := p[1:]
 	var n int
 	if ok.affectedRows, _, n = readLenenc(rest); n == 0 {

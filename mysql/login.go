@@ -80,6 +80,14 @@ func (c *Conn) startTLS(ctx context.Context, h handshake) error {
 	if err := c.writePacket(c.loginHeader(c.wbuf[:4])); err != nil {
 		return err
 	}
+	// Nothing may follow the handshake before TLS begins. Bytes already read
+	// past it came over the plain connection, and were once read afterwards
+	// as if TLS had carried them: someone on the path could append a forged
+	// OK and be logged in, whatever the certificate checks said.
+	if c.w != c.r {
+		return c.fail(errors.New("mysql: the server sent data before the TLS handshake"))
+	}
+	c.r, c.w = 0, 0
 	tlsConn := tls.Client(c.netConn, c.tlsConfig())
 	if err := tlsConn.HandshakeContext(ctx); err != nil {
 		return fmt.Errorf("mysql: TLS handshake: %w", err)
