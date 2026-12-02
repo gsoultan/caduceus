@@ -34,7 +34,7 @@ func (c *Conn) startCopyBoth(sql string) error {
 		}
 		switch kind {
 		case MsgCopyBothResponse:
-			c.mark.forgo()
+			c.mark.stream()
 			return nil
 		case MsgErrorResponse:
 			if failure == nil {

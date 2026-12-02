@@ -29,6 +29,10 @@ const (
 	// any stream faster than 32 MB a second. A slower one has its mark lowered
 	// once and left alone.
 	watermarkWait = 2 * time.Millisecond
+	// endlessWindow is how soon a stream with no end, such as replication,
+	// must have run watermarkAfter for the mark to be raised under it: 4 MiB
+	// a second. A slower stream, a live one that trickles, is never held back.
+	endlessWindow = time.Second
 )
 
 // watermark raises a socket's receive low-water mark while a long result
@@ -48,6 +52,12 @@ type watermark struct {
 	// whose stream paused with the mark raised; it is not raised twice.
 	received int
 	spent    bool
+	// endless is a stream with no end to wait for, such as replication. Its
+	// mark is raised whenever it runs fast: received counts the window that
+	// started at began, and wasFast is whether the window before it was.
+	endless bool
+	wasFast bool
+	began   time.Time
 	// raised is the reader's view of the mark and up the socket's, which the
 	// timer clears.
 	raised bool
@@ -69,6 +79,9 @@ func (c *Conn) took(n int) {
 // far as watermarkAfter. Counted only that far, so no result is long enough
 // to run the count past what an int holds.
 func (w *watermark) past(n int) bool {
+	if w.endless {
+		return w.fast(n, time.Now())
+	}
 	w.received = min(w.received+n, watermarkAfter)
 	return w.received == watermarkAfter
 }
@@ -79,8 +92,10 @@ func (w *watermark) hold(c *Conn) {
 		return
 	}
 	if w.raised {
-		// The timer lowered it: the stream paused, or is too slow to gain.
-		w.raised, w.spent = false, true
+		// The timer lowered it: the stream paused, or is too slow to gain. An
+		// endless stream is raised again while it stays fast; past decides.
+		w.raised = false
+		w.spent = !w.endless
 		return
 	}
 	raw := w.socket(c)
@@ -112,11 +127,36 @@ func (w *watermark) settle() {
 		w.lower()
 		w.raised = false
 	}
-	w.received, w.spent = 0, false
+	w.received, w.spent, w.endless, w.wasFast = 0, false, false, false
 }
 
-// forgo leaves the mark alone for a stream that has no end to wait for, such
-// as replication, where a message held back is latency and nothing else.
+// fast counts n bytes read at now into an endless stream's window, and
+// reports whether the stream runs at watermarkAfter per endlessWindow or
+// faster: through the whole of the window before, or already in this one. A
+// window that ran out long ago, a pause, says nothing of the stream now.
+func (w *watermark) fast(n int, now time.Time) bool {
+	if elapsed := now.Sub(w.began); elapsed > endlessWindow {
+		w.wasFast = w.received == watermarkAfter && elapsed <= 2*endlessWindow
+		w.received, w.began = 0, now
+	}
+	w.received = min(w.received+n, watermarkAfter)
+	return w.wasFast || w.received == watermarkAfter
+}
+
+// stream counts towards the mark a stream that has no end, such as
+// replication's CopyBoth. While it runs at least watermarkAfter in
+// endlessWindow, a backlog, the reader is woken per 64 KiB and not per
+// message, which is most of what draining one costs the client and slows
+// the walsender, which has to wake it each time. A change that comes after a
+// pause waits for the timer at most, watermarkWait.
+func (w *watermark) stream() {
+	w.settle()
+	w.endless = true
+}
+
+// forgo leaves the mark alone for an exchange whose messages each matter as
+// they come, such as a wait for notifications, where one held back is latency
+// and nothing else.
 func (w *watermark) forgo() {
 	w.settle()
 	w.spent = true
