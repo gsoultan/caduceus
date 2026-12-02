@@ -18,6 +18,10 @@ type Conn struct {
 	netConn net.Conn
 	config  *Config
 
+	// keyAsked is set while the login has asked the server for its public
+	// key, the only time a key it sends may be used.
+	keyAsked bool
+
 	// rbuf holds what has been read and not yet consumed, rbuf[r:w]. A packet
 	// returned by readPacket is a slice of it, valid until the next read.
 	rbuf []byte

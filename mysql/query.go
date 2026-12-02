@@ -204,7 +204,7 @@ func (c *Conn) skipRows() (okPacket, error) {
 		switch {
 		case isEOF(p):
 			return c.endOf(p)
-		case p[0] == headerErr:
+		case firstByte(p) == headerErr:
 			return okPacket{}, parseError(p)
 		}
 	}
