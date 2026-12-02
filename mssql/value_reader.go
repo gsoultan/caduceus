@@ -2,7 +2,10 @@
 
 package mssql
 
-import "fmt"
+import (
+	"fmt"
+	"math"
+)
 
 // span is where one value of a row lies: buf[mark+off:mark+end] for a value
 // read in place, arena[off:end] for one gathered from chunks.
@@ -56,12 +59,21 @@ func (c *Conn) spanOf(n int) (span, error) {
 	if n > c.maxValue {
 		return span{}, c.tooLarge(int64(n))
 	}
+	off := c.r - c.mark
+	if off+n > math.MaxInt32 {
+		return span{}, c.rowTooLarge()
+	}
 	if err := c.fill(n); err != nil {
 		return span{}, err
 	}
-	off := c.r - c.mark
 	c.r += n
 	return span{off: int32(off), end: int32(off + n), where: inBuf}, nil
+}
+
+// rowTooLarge fails a row whose values add up past what a span can address,
+// 2 GiB, which would otherwise wrap a span's offsets negative.
+func (c *Conn) rowTooLarge() error {
+	return c.fail(fmt.Errorf("mssql: a row of more than %d bytes", math.MaxInt32))
 }
 
 func (c *Conn) tooLarge(n int64) error {
@@ -88,6 +100,9 @@ func (c *Conn) readPLP(arena *[]byte) (span, error) {
 		}
 		if int64(len(*arena)-start)+int64(n) > int64(c.maxValue) {
 			return span{}, c.tooLarge(int64(len(*arena)-start) + int64(n))
+		}
+		if int64(len(*arena))+int64(n) > math.MaxInt32 {
+			return span{}, c.rowTooLarge()
 		}
 		if err := c.fill(int(n)); err != nil {
 			return span{}, err

@@ -415,7 +415,12 @@ func (c *Config) identity(settings map[string]string) error {
 	}
 	c.Password = settings["password"]
 	if _, given := settings["password"]; !given {
+		// Each host has its own line in the file, as in libpq.
 		c.Password = passwordFromFile(settings["passfile"], c)
+		for _, fallback := range c.Fallbacks {
+			fallback.password = passwordFromFile(settings["passfile"], c.at(*fallback))
+			fallback.filed = true
+		}
 	}
 	return nil
 }

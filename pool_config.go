@@ -67,14 +67,14 @@ type PoolConfig struct {
 	AfterConnect func(ctx context.Context, conn *Conn) error
 	// ResetQuery runs on every connection given back, such as "DISCARD ALL"
 	// to drop session state one caller left for the next. It costs a round
-	// trip on every release; a connection whose reset fails is closed. A reset
-	// that discards prepared statements must be paired with
-	// Options.StatementCacheCapacity = -1, or the cache would name statements
-	// the server no longer has.
+	// trip on every release; a connection whose reset fails is closed. After
+	// one that drops prepared statements, DISCARD ALL or DEALLOCATE ALL, the
+	// connection forgets its own as well, so the statement cache can stay on.
 	ResetQuery string
 	// ResetTimeout bounds what is done to a connection given back: the
 	// rollback of a transaction left open, and ResetQuery. Zero means
-	// DefaultPoolResetTimeout.
+	// DefaultPoolResetTimeout; it cannot be turned off, and a negative one
+	// is refused.
 	ResetTimeout time.Duration
 }
 
@@ -148,7 +148,9 @@ func (c PoolConfig) withDefaults() PoolConfig {
 	c.MaxConnLifetime = orDefault(c.MaxConnLifetime, DefaultPoolMaxConnLifetime)
 	c.MaxConnIdleTime = orDefault(c.MaxConnIdleTime, DefaultPoolMaxConnIdleTime)
 	c.HealthCheckPeriod = orDefault(c.HealthCheckPeriod, DefaultPoolHealthCheckPeriod)
-	c.ResetTimeout = orDefault(c.ResetTimeout, DefaultPoolResetTimeout)
+	if c.ResetTimeout == 0 {
+		c.ResetTimeout = DefaultPoolResetTimeout
+	}
 	return c
 }
 
@@ -170,6 +172,12 @@ func (c PoolConfig) validate() error {
 		return fmt.Errorf("%w: MaxConns is %d", ErrPoolConfig, c.MaxConns)
 	case c.MinConns < 0 || c.MinConns > c.MaxConns:
 		return fmt.Errorf("%w: MinConns %d is not between 0 and MaxConns %d", ErrPoolConfig, c.MinConns, c.MaxConns)
+	case c.ResetTimeout < 0:
+		// Unlike the other durations, there is no turning it off: the reset
+		// of a connection given back must end. A negative one used to be read
+		// as zero, under which every reset failed and no connection was ever
+		// used twice.
+		return fmt.Errorf("%w: ResetTimeout is %v; it must be positive, or zero for the default", ErrPoolConfig, c.ResetTimeout)
 	}
 	return nil
 }

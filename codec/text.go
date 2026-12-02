@@ -183,12 +183,13 @@ func octal(c, highest byte) bool {
 	return c >= '0' && c <= highest
 }
 
-// formatFloat is formatFloatBits for a double.
 func formatFloat(f float64) string { return formatFloatBits(f, 64) }
 
-// formatFloatBits renders a float of the given size as PostgreSQL does: the
-// shortest digits that read back as the same value, so a real is never shown
-// with the digits of the double it widens to.
+// formatFloatBits renders f as PostgreSQL prints a float8, or a float4 for
+// bits 32: the shortest digits that read back the same, in positional form
+// unless the exponent is below -4 or at least 15, 6 for a float4. Go's 'g'
+// switches at 21 digits, and a float4 widened to float64 printed the digits
+// of the widening, 0.10000000149011612 for 0.1.
 func formatFloatBits(f float64, bits int) string {
 	switch {
 	case math.IsInf(f, 1):
@@ -197,8 +198,19 @@ func formatFloatBits(f float64, bits int) string {
 		return "-Infinity"
 	case math.IsNaN(f):
 		return "NaN"
+	case f == 0:
+		return strconv.FormatFloat(f, 'f', -1, bits)
 	}
-	return strconv.FormatFloat(f, 'g', -1, bits)
+	e := strconv.FormatFloat(f, 'e', -1, bits)
+	exp, _ := strconv.Atoi(e[strings.LastIndexByte(e, 'e')+1:])
+	limit := 15
+	if bits == 32 {
+		limit = 6
+	}
+	if exp < -4 || exp >= limit {
+		return e
+	}
+	return strconv.FormatFloat(f, 'f', -1, bits)
 }
 
 // formatTime renders a timestamp or date the way PostgreSQL does under
@@ -243,8 +255,35 @@ func withEra(t time.Time, layout string) string {
 	if t.Year() > 0 {
 		return t.Format(layout)
 	}
-	shifted := t.AddDate(1-2*t.Year(), 0, 0)
-	return shifted.Format(layout) + " BC"
+	// The year is written by hand: moving the date to a year Go can print
+	// moved 29 February of a leap year BC to 1 March, its year AD having
+	// none. layout begins with the year, "2006".
+	return fmt.Sprintf("%04d", 1-t.Year()) + t.Format(layout[4:]) + " BC"
+}
+
+// parseEra reads text of a year BC: parse, given the text with its year
+// replaced by one of the same leap-ness Go can read, and the date then put in
+// its own year, astronomical, 1 BC being year 0. It used to move the date
+// the way withEra did, and refused 29 February.
+func parseEra(src string, parse func(string) (time.Time, error)) (time.Time, error) {
+	dash := strings.IndexByte(src, '-')
+	if dash < 1 {
+		return time.Time{}, strconv.ErrSyntax
+	}
+	bc, err := strconv.Atoi(src[:dash])
+	if err != nil || bc < 1 {
+		return time.Time{}, strconv.ErrSyntax
+	}
+	year := 1 - bc
+	stand := "2001"
+	if year%4 == 0 && (year%100 != 0 || year%400 == 0) {
+		stand = "2000"
+	}
+	t, err := parse(stand + src[dash:])
+	if err != nil {
+		return t, err
+	}
+	return time.Date(year, t.Month(), t.Day(), t.Hour(), t.Minute(), t.Second(), t.Nanosecond(), t.Location()), nil
 }
 
 func insertZone(text string) string {
@@ -349,26 +388,28 @@ func parseTimestampText(oid uint32, src string) (time.Time, error) {
 	case "infinity", "-infinity":
 		return time.Time{}, errInfinite
 	}
-	bc := strings.HasSuffix(src, " BC")
-	src = strings.TrimSuffix(src, " BC")
-	var t time.Time
-	var err error
-	switch oid {
-	case Date:
-		t, err = time.Parse("2006-01-02", src)
-	case Timestamptz:
-		t, err = parseWithZone(src)
-		if err == nil {
-			t = t.In(time.Local)
+	parse := func(src string) (time.Time, error) {
+		switch oid {
+		case Date:
+			return time.Parse("2006-01-02", src)
+		case Timestamptz:
+			return parseWithZone(src)
 		}
-	default:
-		t, err = time.Parse("2006-01-02 15:04:05.999999999", src)
+		t, err := time.Parse("2006-01-02 15:04:05.999999999", src)
 		if err != nil && oid != Timestamp {
 			t, err = untypedTime(src)
 		}
+		return t, err
 	}
-	if err == nil && bc {
-		t = t.AddDate(1-2*t.Year(), 0, 0)
+	var t time.Time
+	var err error
+	if before, bc := strings.CutSuffix(src, " BC"); bc {
+		t, err = parseEra(before, parse)
+	} else {
+		t, err = parse(src)
+	}
+	if err == nil && oid == Timestamptz {
+		t = t.In(time.Local)
 	}
 	return t, err
 }

@@ -5,6 +5,7 @@ package mysql
 import (
 	"context"
 	"net"
+	"strconv"
 	"sync/atomic"
 	"time"
 )
@@ -57,6 +58,10 @@ type Conn struct {
 	// watcher is the context of the exchange in progress, if it can be
 	// cancelled; see watch.
 	watcher watcher
+
+	// ready is set once the login is over: a statement can run from then
+	// on, which a context that ends during it kills.
+	ready, killed bool
 
 	closed atomic.Bool
 }
@@ -111,7 +116,34 @@ func (c *Conn) fail(err error) error {
 	}
 	c.open = false
 	if ctxErr := c.watcher.err(); ctxErr != nil {
+		if c.ready && !c.killed {
+			// Closing the socket does not stop the statement: the server
+			// runs it on, holding its locks, until it next writes.
+			c.killed = true
+			go c.killQuery()
+		}
 		return ctxErr
 	}
 	return err
 }
+
+// killQuery stops the statement a cancelled exchange left running, from a
+// connection of its own, as the protocol has no cancel of its own. It is
+// bounded by killTimeout, and what it fails with is no one's business: the
+// connection it is for is closed already.
+func (c *Conn) killQuery() {
+	ctx, cancel := context.WithTimeout(context.Background(), killTimeout)
+	defer cancel()
+	killer, err := ConnectConfig(ctx, c.config)
+	if err != nil {
+		return
+	}
+	defer killer.Close(ctx)
+	// A KILL that times out is not killed in turn: against a server that
+	// hangs, that would never end.
+	killer.killed = true
+	_, _ = killer.Exec(ctx, "KILL QUERY "+strconv.FormatUint(uint64(c.connectionID), 10))
+}
+
+// killTimeout bounds the KILL QUERY sent when a context ends mid-statement.
+const killTimeout = 5 * time.Second

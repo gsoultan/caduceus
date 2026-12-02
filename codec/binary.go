@@ -116,5 +116,17 @@ func (i interval) duration() (time.Duration, error) {
 	if i.months != 0 {
 		return 0, errMonths
 	}
-	return time.Duration(i.micros)*time.Microsecond + time.Duration(i.days)*24*time.Hour, nil
+	// A Duration holds 292 years; an interval holds 178 million, and past
+	// the Duration's reach the product used to wrap to a wrong value.
+	const day = 24 * time.Hour
+	micros, days := time.Duration(i.micros), time.Duration(i.days)
+	if micros > math.MaxInt64/time.Microsecond || micros < math.MinInt64/time.Microsecond ||
+		days > math.MaxInt64/day || days < math.MinInt64/day {
+		return 0, errDuration
+	}
+	sum := micros*time.Microsecond + days*day
+	if (micros > 0 && days > 0 && sum < 0) || (micros < 0 && days < 0 && sum > 0) {
+		return 0, errDuration
+	}
+	return sum, nil
 }

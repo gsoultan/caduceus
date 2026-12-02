@@ -3,6 +3,7 @@
 package stdlib
 
 import (
+	"database/sql"
 	"database/sql/driver"
 	"io"
 	"reflect"
@@ -15,10 +16,14 @@ import (
 type rows struct {
 	rows    *caduceus.Rows
 	columns []string
+	scratch scratch
+	// raw is the current row, read by NextRow for ScanColumn.
+	raw [][]byte
 }
 
 var (
 	_ driver.Rows                           = (*rows)(nil)
+	_ driver.RowsColumnScanner              = (*rows)(nil)
 	_ driver.RowsColumnTypeDatabaseTypeName = (*rows)(nil)
 	_ driver.RowsColumnTypeScanType         = (*rows)(nil)
 	_ driver.RowsColumnTypeLength           = (*rows)(nil)
@@ -51,13 +56,44 @@ func (r *rows) Next(dest []driver.Value) error {
 	}
 	fields := r.rows.Fields()
 	for i, raw := range r.rows.RawValues() {
-		value, err := columnValue(&fields[i], raw)
+		value, err := r.scratch.columnValue(&fields[i], raw)
 		if err != nil {
 			return err
 		}
 		dest[i] = value
 	}
 	return nil
+}
+
+// NextRow reads the next row for ScanColumn. From Go 1.27 on database/sql
+// calls it, and ScanColumn, in place of Next.
+func (r *rows) NextRow() error {
+	if !r.rows.Next() {
+		r.raw = nil
+		return r.end()
+	}
+	r.raw = r.rows.RawValues()
+	return nil
+}
+
+// ScanColumn reads column i of the current row into dest. Where dest is a
+// type scanDirect knows for the column, the value is decoded straight into
+// it and never boxed into a driver.Value, which saves an allocation for each
+// int8, float, time and string. Every other destination, and every NULL, gets
+// database/sql's own conversion of the driver.Value Next would have given, so
+// what the caller sees is the same either way.
+func (r *rows) ScanColumn(scanCtx driver.ScanContext, i int, dest any) error {
+	field, raw := r.field(i), r.raw[i]
+	if raw != nil {
+		if handled, err := scanDirect(field, raw, dest); handled {
+			return columnError(field, err)
+		}
+	}
+	value, err := r.scratch.columnValue(field, raw)
+	if err != nil {
+		return err
+	}
+	return sql.ConvertAssign(scanCtx, dest, value)
 }
 
 // end is what Next returns once there are no more rows: the error that ended

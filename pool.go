@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -48,6 +49,8 @@ const idleProbeAfter = time.Second
 // Options.StatementCacheCapacity set to -1.
 type Pool struct {
 	config PoolConfig
+	// resetDrops is whether ResetQuery drops the prepared statements.
+	resetDrops bool
 	// slots holds one token for each connection open or being opened, so
 	// there are never more than MaxConns.
 	slots chan struct{}
@@ -92,7 +95,7 @@ func NewPoolConfig(ctx context.Context, config *PoolConfig) (*Pool, error) {
 	if err := c.validate(); err != nil {
 		return nil, err
 	}
-	p := &Pool{config: c, slots: make(chan struct{}, c.MaxConns), done: make(chan struct{})}
+	p := &Pool{config: c, resetDrops: dropsStatements(c.ResetQuery), slots: make(chan struct{}, c.MaxConns), done: make(chan struct{})}
 	p.wg.Add(1)
 	go p.maintain()
 	return p, nil
@@ -383,8 +386,20 @@ func (p *Pool) recyclable(m *pooled) bool {
 		if _, err := c.Exec(ctx, p.config.ResetQuery); err != nil {
 			return false
 		}
+		if p.resetDrops {
+			// The server dropped its prepared statements: a cache that still
+			// named them failed the next caller with 26000.
+			c.ForgetStatements()
+		}
 	}
 	return !c.IsClosed()
+}
+
+// dropsStatements reports whether a reset query drops the session's prepared
+// statements, as DISCARD ALL and DEALLOCATE ALL do.
+func dropsStatements(query string) bool {
+	words := strings.ToUpper(strings.Join(strings.Fields(query), " "))
+	return strings.Contains(words, "DISCARD ALL") || strings.Contains(words, "DEALLOCATE ALL") || strings.Contains(words, "DEALLOCATE PREPARE ALL")
 }
 
 // destroy closes m.

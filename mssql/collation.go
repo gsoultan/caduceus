@@ -30,17 +30,51 @@ func (c collation) codePage() int {
 	switch {
 	case c.utf8():
 		return 65001
-	case c.sortID >= 30 && c.sortID <= 34:
-		return 437
-	case c.sortID >= 40 && c.sortID <= 49:
-		return 850
 	case c.sortID != 0:
-		return 1252
+		return sortCodePage(c.sortID)
 	}
 	switch c.lcid & 0x3ff {
 	case 0x03, 0x06, 0x07, 0x09, 0x0a, 0x0b, 0x0c, 0x0f, 0x10, 0x13, 0x14,
 		0x16, 0x1d, 0x21, 0x2d, 0x36, 0x3e, 0x56:
 		return 1252
+	}
+	return 0
+}
+
+// sortCodePages are the code pages of the SQL_ collations' sort orders, as
+// SQL Server 2022 reports them: COLLATIONPROPERTY(name, 'CodePage') against
+// COLLATIONPROPERTY(name, 'SortId') for each of sys.fn_helpcollations().
+// Every sort order outside Latin-1 used to be read as Windows-1252, which
+// turned Czech, Cyrillic or Greek text into Latin letters without an error.
+var sortCodePages = [...]struct {
+	from, to byte
+	codePage uint16
+}{
+	{30, 34, 437},
+	{40, 44, 850},
+	{49, 49, 850},
+	{51, 54, 1252},
+	{55, 61, 850},
+	{81, 96, 1250},
+	{105, 108, 1251},
+	{113, 114, 1253},
+	{120, 120, 1253},
+	{122, 122, 1253},
+	{124, 124, 1253},
+	{129, 130, 1254},
+	{137, 138, 1255},
+	{145, 146, 1256},
+	{153, 160, 1257},
+	{183, 186, 1252},
+	{210, 219, 1252},
+}
+
+// sortCodePage is the code page of a sort order, 0 for one not known.
+func sortCodePage(id byte) int {
+	for _, r := range sortCodePages {
+		if id >= r.from && id <= r.to {
+			return int(r.codePage)
+		}
 	}
 	return 0
 }
@@ -62,6 +96,9 @@ func decodeChar(b []byte, coll collation) ([]byte, error) {
 			out = utf8.AppendRune(out, cp1252(ch))
 		}
 		return out, nil
+	}
+	if cp := coll.codePage(); cp != 0 {
+		return nil, fmt.Errorf("varchar in code page %d is not read by the driver; cast it to nvarchar", cp)
 	}
 	return nil, fmt.Errorf("varchar in code page of LCID 0x%x is not read by the driver; cast it to nvarchar", coll.lcid)
 }
