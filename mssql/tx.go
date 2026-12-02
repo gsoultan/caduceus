@@ -2,7 +2,10 @@
 
 package mssql
 
-import "context"
+import (
+	"context"
+	"errors"
+)
 
 // Tx is a transaction on one connection.
 type Tx struct {
@@ -41,6 +44,7 @@ func (c *Conn) BeginTx(ctx context.Context, options TxOptions) (*Tx, error) {
 		return nil, err
 	}
 	c.begin = begin
+	c.txOpen, c.aborted = true, false
 	return &Tx{c: c, isolation: options.Isolation != ""}, nil
 }
 
@@ -72,8 +76,18 @@ func (tx *Tx) QueryRow(ctx context.Context, sql string, args ...any) *Row {
 func (tx *Tx) Conn() *Conn { return tx.c }
 
 // Commit commits the transaction. Called again, or after Rollback, it returns
-// ErrTxDone.
-func (tx *Tx) Commit(ctx context.Context) error { return tx.end(ctx, "COMMIT TRANSACTION") }
+// ErrTxDone. In a transaction the server rolled back on its own, it returns
+// ErrTxAborted.
+func (tx *Tx) Commit(ctx context.Context) error {
+	if err := tx.finish(); err != nil {
+		return err
+	}
+	if tx.c.aborted {
+		tx.c.aborted = false
+		return errors.Join(ErrTxAborted, tx.restore(ctx))
+	}
+	return tx.end(ctx, "COMMIT TRANSACTION")
+}
 
 // Rollback rolls the transaction back. It is safe to defer: called after
 // Commit or Rollback, or on a closed connection, whose transaction the server
@@ -83,28 +97,55 @@ func (tx *Tx) Rollback(ctx context.Context) error {
 		tx.done = true
 		return nil
 	}
+	if err := tx.finish(); err != nil {
+		return err
+	}
+	if tx.c.aborted {
+		// The server rolled it back already.
+		tx.c.aborted = false
+		return tx.restore(ctx)
+	}
 	// A transaction the server already rolled back, as an error of
 	// severity 16 and up can, has nothing left to roll back.
 	return tx.end(ctx, "IF @@TRANCOUNT > 0 ROLLBACK TRANSACTION")
 }
 
-func (tx *Tx) end(ctx context.Context, sql string) error {
+// finish marks the transaction done, if it can be.
+func (tx *Tx) finish() error {
 	if tx.done {
 		return ErrTxDone
 	}
-	c := tx.c
-	if c.open {
+	if tx.c.open {
 		return ErrConnBusy
 	}
 	tx.done = true
+	tx.c.txOpen = false
+	return nil
+}
+
+// end ends the transaction with sql, and puts back the isolation level.
+func (tx *Tx) end(ctx context.Context, sql string) error {
+	c := tx.c
 	if c.begin != "" {
 		// Nothing ran: there is nothing on the server to end.
 		c.begin = ""
 		return nil
 	}
 	if tx.isolation {
-		sql += ";SET TRANSACTION ISOLATION LEVEL READ COMMITTED"
+		sql += ";" + readCommitted
 	}
 	_, err := c.Exec(ctx, sql)
 	return err
 }
+
+// restore puts back the isolation level a transaction the server ended
+// changed.
+func (tx *Tx) restore(ctx context.Context) error {
+	if !tx.isolation {
+		return nil
+	}
+	_, err := tx.c.Exec(ctx, readCommitted)
+	return err
+}
+
+const readCommitted = "SET TRANSACTION ISOLATION LEVEL READ COMMITTED"

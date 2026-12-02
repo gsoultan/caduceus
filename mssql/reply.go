@@ -11,6 +11,7 @@ func (c *Conn) beginReply() {
 	c.ended = false
 	c.affected = 0
 	c.inResult = false
+	c.began = false
 }
 
 // advance reads tokens up to the next one a result is made of, a COLMETADATA,
@@ -75,9 +76,11 @@ func (c *Conn) doneToken(t byte) error {
 func (c *Conn) endReply() {
 	c.ended = true
 	c.mark = c.r
-	if c.sentBegin != "" && c.tx == [8]byte{} && c.begin == "" {
+	if c.sentBegin != "" && !c.began && c.begin == "" {
 		// The batch the BEGIN went with failed to compile, and nothing in
-		// it ran: the transaction is still to begin.
+		// it ran: the transaction is still to begin. One that began and
+		// was rolled back in the same reply is not, and must not begin
+		// again under the statements after it.
 		c.begin = c.sentBegin
 	}
 	c.sentBegin = ""

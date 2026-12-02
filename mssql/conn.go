@@ -50,8 +50,13 @@ type Conn struct {
 	begin string
 
 	// sentBegin is the BEGIN of the reply being read, which endReply puts
-	// back if it did not run.
+	// back if it did not run; began is whether the server began a
+	// transaction in that reply, which says it did.
 	sentBegin string
+	began     bool
+	// txOpen is whether a Tx is open on the connection, and aborted whether
+	// the server ended its transaction under it.
+	txOpen, aborted bool
 	// reset asks the server to reset the session before the next request.
 	reset bool
 
@@ -94,7 +99,7 @@ func (c *Conn) Busy() bool { return c.open }
 
 // InTransaction reports whether a transaction is open on the connection, or
 // one begun here waits to be sent.
-func (c *Conn) InTransaction() bool { return c.begin != "" || c.tx != [8]byte{} }
+func (c *Conn) InTransaction() bool { return c.txOpen || c.begin != "" || c.tx != [8]byte{} }
 
 // TransactionDescriptor is the descriptor of the transaction open on the
 // server, zero outside one.
