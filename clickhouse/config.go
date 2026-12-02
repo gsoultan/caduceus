@@ -41,6 +41,10 @@ type Config struct {
 	// the memory a hostile server can make the driver allocate. Zero means
 	// 1 GiB.
 	MaxBlockSize int
+
+	// Tracer, if set, is told when each statement Exec, Query and QueryRow
+	// run starts and ends.
+	Tracer QueryTracer
 }
 
 // Copy returns a copy that shares nothing mutable with c.

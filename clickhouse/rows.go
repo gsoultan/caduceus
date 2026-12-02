@@ -15,6 +15,25 @@ type Rows struct {
 	// done is set when the result has ended; begun once its columns are
 	// known.
 	done bool
+
+	// traced, if set, tells the tracer the query ended, and then giveBack
+	// returns the connection to its pool; each runs once, when the result
+	// ends.
+	traced   func(err error)
+	giveBack func()
+}
+
+// finish runs what waits on the end of the result: the tracer's end, then
+// the pool's release.
+func (r *Rows) finish() {
+	if t := r.traced; t != nil {
+		r.traced = nil
+		t(r.err)
+	}
+	if f := r.giveBack; f != nil {
+		r.giveBack = nil
+		f()
+	}
 }
 
 // begin reads the result's header, the block of no rows that names its
@@ -168,6 +187,7 @@ func (r *Rows) end() {
 	r.row = r.b.rows
 	r.c.idle()
 	r.release()
+	r.finish()
 }
 
 func (r *Rows) stop(err error) {
@@ -175,6 +195,7 @@ func (r *Rows) stop(err error) {
 	r.done = true
 	r.row = r.b.rows
 	r.release()
+	r.finish()
 }
 
 func (r *Rows) release() {

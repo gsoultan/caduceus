@@ -13,6 +13,22 @@ import (
 // {name:Type} parameters. The server binds them: they are never
 // interpolated into the SQL.
 func (c *Conn) Query(ctx context.Context, sql string, args ...any) (*Rows, error) {
+	t := c.config.Tracer
+	if t == nil {
+		return c.query(ctx, sql, args)
+	}
+	ctx = t.TraceQueryStart(ctx, c, traceStart(sql, args))
+	r, err := c.query(ctx, sql, args)
+	if err != nil || r.done {
+		t.TraceQueryEnd(ctx, c, TraceQueryEndData{Err: err})
+		return r, err
+	}
+	r.traced = func(err error) { t.TraceQueryEnd(ctx, c, TraceQueryEndData{Err: err}) }
+	return r, nil
+}
+
+// query is Query without its tracer.
+func (c *Conn) query(ctx context.Context, sql string, args []any) (*Rows, error) {
 	if err := c.enter(ctx); err != nil {
 		return nil, err
 	}
@@ -35,6 +51,18 @@ func (c *Conn) QueryRow(ctx context.Context, sql string, args ...any) *Row {
 
 // Exec runs sql, reading and discarding any rows it returns.
 func (c *Conn) Exec(ctx context.Context, sql string, args ...any) (Result, error) {
+	t := c.config.Tracer
+	if t == nil {
+		return c.exec(ctx, sql, args)
+	}
+	ctx = t.TraceQueryStart(ctx, c, traceStart(sql, args))
+	result, err := c.exec(ctx, sql, args)
+	t.TraceQueryEnd(ctx, c, TraceQueryEndData{RowsAffected: result.RowsAffected(), Err: err})
+	return result, err
+}
+
+// exec is Exec without its tracer.
+func (c *Conn) exec(ctx context.Context, sql string, args []any) (Result, error) {
 	if err := c.enter(ctx); err != nil {
 		return Result{}, err
 	}
