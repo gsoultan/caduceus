@@ -499,6 +499,31 @@ Profiled, about 80% of caduceus's client CPU on a single query is the kernel's
 `write` and `read` and the Go runtime waking for them; the driver's own code,
 decoding included, is under a fifth.
 
+### A replication backlog
+
+A logical slot holding a million changes, 500,000 rows each inserted and then
+updated, drained through pgoutput and parsed message by message, the position
+confirmed once a second. Six iterations on PostgreSQL 16, Go 1.27.4, the same
+machine:
+
+| | caduceus | pglogrepl over pgx v5.10 |
+| :--- | ---: | ---: |
+| Changes a second | 418,000–457,000 | 462,000–481,000 |
+| Client CPU per change | **0.94–1.04 µs** | 2.61–2.73 µs |
+| Memory per change | **208 B** · 3 allocs | 1,359 B · 27 |
+
+The rate is the walsender's: it decodes the WAL at about that speed whatever
+reads it. What a reader can do is not slow it down. A walsender sends every
+message as it decodes it, and a reader that keeps up was woken for each, some
+860,000 reads for the million: that took four times the CPU and slowed the
+walsender, which wakes the reader each time, to about 165,000 changes a second. While
+a replication stream runs at 4 MiB a second or faster, caduceus now raises the
+socket's receive low-water mark under it, as it does under a long result, so
+the reader is woken per 64 KiB, about 35,000 reads for the million. Within 2 ms of
+the stream pausing the mark comes down again, so a change made after a backlog
+still arrives at once, and a stream slower than that, a live one, is never held
+back at all. `Config.NoStreamWatermark` turns it off.
+
 On disk, a program that connects and runs one query builds to 5.2 MiB with
 caduceus, against 8.8 MiB with pgx, 8.9 MiB with database/sql over pgx and
 5.3 MiB with database/sql over lib/pq (linux/amd64, `CGO_ENABLED=0`,
@@ -510,6 +535,7 @@ Reproduce with:
 cd benchmarks
 DATABASE_URL='postgres://…' go test -run='^$' -bench=. -benchtime=3s -count=3 ./
 DATABASE_URL='postgres://…' CADUCEUS_BENCH_1M=1 go test -run='^$' -bench=Million -benchtime=5x -timeout=0 ./
+DATABASE_URL='postgres://…' CADUCEUS_BENCH_CDC=1 go test -run='^$' -bench=CDCDrain -benchtime=3x -timeout=0 ./   # wal_level=logical
 ```
 
 The benchmarks are a module of their own, so pgx, pglogrepl and lib/pq never

@@ -169,7 +169,9 @@ type Config struct {
 	// By default, on Linux over TCP, it is raised to 64 KiB once a result has
 	// run past 4 MiB, which wakes the reader an eighth as often; the end of
 	// such a result is then delivered about 2 ms late, or later where the
-	// machine is too busy to run the timer that lowers the mark on time. The
+	// machine is too busy to run the timer that lowers the mark on time. A
+	// replication stream has it raised while it runs at 4 MiB a second or
+	// faster, a backlog, and a message that ends a burst is as late. The
 	// kernel is asked whether it wakes a reader when the mark is lowered by
 	// its version, so a system that emulates Linux and reports a Linux
 	// version, such as gVisor or WSL 1, is taken at its word: set this there
