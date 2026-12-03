@@ -43,7 +43,35 @@ func BenchmarkDecodeUpdate(b *testing.B) {
 			_ = replication.LSN(1).String()
 		}
 	})
+	b.Run("caduceus-event", func(b *testing.B) {
+		d := replication.NewDecoder()
+		if _, err := d.DecodeEvent(relationRecord(columns)); err != nil {
+			b.Fatal(err)
+		}
+		record := updateRecord()
+		b.ReportAllocs()
+		for b.Loop() {
+			event, err := d.DecodeEvent(record)
+			if err != nil || event.Kind != replication.EventChange || string(event.After[1].Data) != "new@example.com" {
+				b.Fatal(event, err)
+			}
+			_ = replication.LSN(1).String()
+		}
+	})
 	b.Run("pglogrepl", benchmarkPglogreplDecodeUpdate)
+	b.Run("pglogrepl-parse-only", func(b *testing.B) {
+		record := updateRecord()
+		b.ReportAllocs()
+		for b.Loop() {
+			message, err := pglogrepl.Parse(record)
+			if err != nil {
+				b.Fatal(err)
+			}
+			if string(message.(*pglogrepl.UpdateMessage).NewTuple.Columns[1].Data) != "new@example.com" {
+				b.Fatal(message)
+			}
+		}
+	})
 }
 
 // benchmarkPglogreplDecodeUpdate parses the message into pglogrepl's structs,
