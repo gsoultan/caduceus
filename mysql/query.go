@@ -89,6 +89,18 @@ func (c *Conn) leave() { c.watcher.finish(c.netConn) }
 // goes over the text protocol; with them it is prepared, once per connection,
 // and run with them bound. Rows it returns are read and dropped.
 func (c *Conn) Exec(ctx context.Context, sql string, args ...any) (Result, error) {
+	t := c.config.Tracer
+	if t == nil {
+		return c.run(ctx, sql, args)
+	}
+	ctx = t.TraceQueryStart(ctx, c, traceStart(sql, args))
+	result, err := c.run(ctx, sql, args)
+	t.TraceQueryEnd(ctx, c, TraceQueryEndData{RowsAffected: result.RowsAffected, Err: err})
+	return result, err
+}
+
+// run is Exec without its tracer.
+func (c *Conn) run(ctx context.Context, sql string, args []any) (Result, error) {
 	if err := c.enter(ctx); err != nil {
 		return Result{}, err
 	}
@@ -229,7 +241,7 @@ func (c *Conn) endOf(p []byte) (okPacket, error) {
 // iterated. Arguments are handled as for Exec.
 func (c *Conn) Query(ctx context.Context, sql string, args ...any) (*Rows, error) {
 	rows := new(Rows)
-	if err := c.query(ctx, rows, sql, args); err != nil {
+	if err := c.tracedQuery(ctx, rows, sql, args); err != nil {
 		return nil, err
 	}
 	return rows, nil
@@ -239,8 +251,25 @@ func (c *Conn) Query(ctx context.Context, sql string, args ...any) (*Rows, error
 // is reported by the row's Scan.
 func (c *Conn) QueryRow(ctx context.Context, sql string, args ...any) *Row {
 	row := new(Row)
-	row.err = c.query(ctx, &row.rows, sql, args)
+	row.err = c.tracedQuery(ctx, &row.rows, sql, args)
 	return row
+}
+
+// tracedQuery is query told to the tracer: its end now, if no rows are left
+// open, or when they end.
+func (c *Conn) tracedQuery(ctx context.Context, r *Rows, sql string, args []any) error {
+	t := c.config.Tracer
+	if t == nil {
+		return c.query(ctx, r, sql, args)
+	}
+	ctx = t.TraceQueryStart(ctx, c, traceStart(sql, args))
+	err := c.query(ctx, r, sql, args)
+	if err != nil || !c.open {
+		t.TraceQueryEnd(ctx, c, TraceQueryEndData{Err: err})
+		return err
+	}
+	r.traced = func(err error) { t.TraceQueryEnd(ctx, c, TraceQueryEndData{Err: err}) }
+	return nil
 }
 
 // issue sends a query and reads the start of its result.

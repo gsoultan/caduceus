@@ -26,6 +26,25 @@ type Rows struct {
 
 	inline      [8][]byte
 	inlineSpans [8]span
+
+	// traced, if set, tells the tracer the query ended, and then release
+	// gives the connection back to its pool; each runs once, when the
+	// result ends or is closed.
+	traced  func(err error)
+	release func()
+}
+
+// finish runs what waits on the end of the result: the tracer's end, then
+// the pool's release.
+func (r *Rows) finish() {
+	if t := r.traced; t != nil {
+		r.traced = nil
+		t(r.err)
+	}
+	if f := r.release; f != nil {
+		r.release = nil
+		f()
+	}
 }
 
 // empty is a value of no bytes, which is not NULL.
@@ -139,7 +158,8 @@ func (r *Rows) parse(nbc bool) error {
 func (r *Rows) end() {
 	r.done = true
 	r.err = joinErrors(r.c.errs)
-	r.release()
+	r.leave()
+	r.finish()
 }
 
 // stop ends the result, and every result after it, on an error.
@@ -147,10 +167,11 @@ func (r *Rows) stop(err error) {
 	r.err = err
 	r.done = true
 	r.more = false
-	r.release()
+	r.leave()
+	r.finish()
 }
 
-func (r *Rows) release() {
+func (r *Rows) leave() {
 	c := r.c
 	if !c.open {
 		return
@@ -184,6 +205,7 @@ func (r *Rows) Close() error {
 	}
 	for r.NextResultSet() {
 	}
+	r.finish()
 	return r.err
 }
 

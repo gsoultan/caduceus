@@ -56,6 +56,9 @@ type Config struct {
 	// varbinary(max) above all, which bounds the memory a hostile server can
 	// make the driver allocate. Zero means 256 MiB.
 	MaxValueSize int
+
+	// Tracer, if set, is told when each statement starts and ends.
+	Tracer QueryTracer
 }
 
 // Copy returns a copy that shares nothing mutable with c.

@@ -93,6 +93,6 @@ func (c *Conn) setParams(ctx context.Context) error {
 		b.WriteString(" = ")
 		b.WriteString(value)
 	}
-	_, err := c.Exec(ctx, b.String())
+	_, err := c.run(ctx, b.String(), nil)
 	return err
 }

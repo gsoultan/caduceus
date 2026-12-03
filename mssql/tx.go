@@ -14,6 +14,9 @@ type Tx struct {
 	// isolation is set when the transaction changed the session's isolation
 	// level, which outlives the transaction and is put back after it.
 	isolation bool
+	// release, set by a Pool, gives the connection back once the
+	// transaction is over.
+	release func()
 }
 
 // Begin starts a transaction.
@@ -82,6 +85,7 @@ func (tx *Tx) Commit(ctx context.Context) error {
 	if err := tx.finish(); err != nil {
 		return err
 	}
+	defer tx.released()
 	if tx.c.aborted {
 		tx.c.aborted = false
 		return errors.Join(ErrTxAborted, tx.restore(ctx))
@@ -95,11 +99,13 @@ func (tx *Tx) Commit(ctx context.Context) error {
 func (tx *Tx) Rollback(ctx context.Context) error {
 	if tx.done || tx.c.closed.Load() {
 		tx.done = true
+		tx.released()
 		return nil
 	}
 	if err := tx.finish(); err != nil {
 		return err
 	}
+	defer tx.released()
 	if tx.c.aborted {
 		// The server rolled it back already.
 		tx.c.aborted = false
@@ -108,6 +114,14 @@ func (tx *Tx) Rollback(ctx context.Context) error {
 	// A transaction the server already rolled back, as an error of
 	// severity 16 and up can, has nothing left to roll back.
 	return tx.end(ctx, "IF @@TRANCOUNT > 0 ROLLBACK TRANSACTION")
+}
+
+// released gives the connection back to the pool it came from, once.
+func (tx *Tx) released() {
+	if f := tx.release; f != nil {
+		tx.release = nil
+		f()
+	}
 }
 
 // finish marks the transaction done, if it can be.
@@ -134,7 +148,7 @@ func (tx *Tx) end(ctx context.Context, sql string) error {
 	if tx.isolation {
 		sql += ";" + readCommitted
 	}
-	_, err := c.Exec(ctx, sql)
+	_, err := c.exec(ctx, sql, nil)
 	return err
 }
 
@@ -144,7 +158,7 @@ func (tx *Tx) restore(ctx context.Context) error {
 	if !tx.isolation {
 		return nil
 	}
-	_, err := tx.c.Exec(ctx, readCommitted)
+	_, err := tx.c.exec(ctx, readCommitted, nil)
 	return err
 }
 

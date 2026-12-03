@@ -30,6 +30,18 @@ func (c *Conn) leave() { c.watcher.finish(c.netConn) }
 // several statements; with them it is prepared, once per connection, and run
 // on the handle.
 func (c *Conn) Exec(ctx context.Context, sql string, args ...any) (Result, error) {
+	t := c.config.Tracer
+	if t == nil {
+		return c.exec(ctx, sql, args)
+	}
+	ctx = t.TraceQueryStart(ctx, c, traceStart(sql, args))
+	result, err := c.exec(ctx, sql, args)
+	t.TraceQueryEnd(ctx, c, TraceQueryEndData{RowsAffected: result.RowsAffected, Err: err})
+	return result, err
+}
+
+// exec is Exec without its tracer.
+func (c *Conn) exec(ctx context.Context, sql string, args []any) (Result, error) {
 	if err := c.enter(ctx); err != nil {
 		return Result{}, err
 	}
@@ -49,7 +61,7 @@ func (c *Conn) Exec(ctx context.Context, sql string, args ...any) (Result, error
 // Query runs a query and returns its rows, which must be closed.
 func (c *Conn) Query(ctx context.Context, sql string, args ...any) (*Rows, error) {
 	r := &Rows{}
-	if err := c.query(ctx, r, sql, args); err != nil {
+	if err := c.tracedQuery(ctx, r, sql, args); err != nil {
 		return nil, err
 	}
 	return r, nil
@@ -58,8 +70,25 @@ func (c *Conn) Query(ctx context.Context, sql string, args ...any) (*Rows, error
 // QueryRow runs a query for its first row; see Row.
 func (c *Conn) QueryRow(ctx context.Context, sql string, args ...any) *Row {
 	row := &Row{}
-	row.err = c.query(ctx, &row.rows, sql, args)
+	row.err = c.tracedQuery(ctx, &row.rows, sql, args)
 	return row
+}
+
+// tracedQuery is query told to the tracer: its end now, if no rows are left
+// open, or when they end.
+func (c *Conn) tracedQuery(ctx context.Context, r *Rows, sql string, args []any) error {
+	t := c.config.Tracer
+	if t == nil {
+		return c.query(ctx, r, sql, args)
+	}
+	ctx = t.TraceQueryStart(ctx, c, traceStart(sql, args))
+	err := c.query(ctx, r, sql, args)
+	if err != nil || r.done {
+		t.TraceQueryEnd(ctx, c, TraceQueryEndData{Err: err})
+		return err
+	}
+	r.traced = func(err error) { t.TraceQueryEnd(ctx, c, TraceQueryEndData{Err: err}) }
+	return nil
 }
 
 func (c *Conn) query(ctx context.Context, r *Rows, sql string, args []any) error {

@@ -24,12 +24,20 @@ import (
 // TrustServerCertificate, app name, connection timeout or dial timeout (in
 // seconds), packet size, statementCacheCapacity and maxValueSize.
 func ParseConfig(connString string) (*Config, error) {
+	return parseConfig(connString, nil)
+}
+
+// other reads a setting the connection does not know, such as a pool's,
+// reporting whether it did.
+type other func(key, value string) (bool, error)
+
+func parseConfig(connString string, more other) (*Config, error) {
 	config := &Config{Host: "localhost"}
 	var err error
 	if strings.HasPrefix(connString, "sqlserver://") || strings.HasPrefix(connString, "mssql://") {
-		err = parseURL(config, connString)
+		err = parseURL(config, connString, more)
 	} else {
-		err = parseADO(config, connString)
+		err = parseADO(config, connString, more)
 	}
 	if err != nil {
 		return nil, err
@@ -37,7 +45,7 @@ func ParseConfig(connString string) (*Config, error) {
 	return config, nil
 }
 
-func parseURL(config *Config, connString string) error {
+func parseURL(config *Config, connString string, more other) error {
 	u, err := url.Parse(connString)
 	if err != nil {
 		return errors.New("mssql: cannot parse the connection URL")
@@ -62,14 +70,14 @@ func parseURL(config *Config, connString string) error {
 		return errors.New("mssql: cannot parse the connection parameters")
 	}
 	for key, list := range values {
-		if err := setting(config, key, list[len(list)-1]); err != nil {
+		if err := setting(config, key, list[len(list)-1], more); err != nil {
 			return err
 		}
 	}
 	return nil
 }
 
-func parseADO(config *Config, connString string) error {
+func parseADO(config *Config, connString string, more other) error {
 	for part := range strings.SplitSeq(connString, ";") {
 		key, value, ok := strings.Cut(part, "=")
 		if !ok {
@@ -78,14 +86,14 @@ func parseADO(config *Config, connString string) error {
 			}
 			return errors.New("mssql: a connection string setting has no =")
 		}
-		if err := setting(config, strings.TrimSpace(key), strings.TrimSpace(value)); err != nil {
+		if err := setting(config, strings.TrimSpace(key), strings.TrimSpace(value), more); err != nil {
 			return err
 		}
 	}
 	return nil
 }
 
-func setting(config *Config, key, value string) error {
+func setting(config *Config, key, value string, more other) error {
 	switch strings.ToLower(key) {
 	case "server", "data source", "address", "addr":
 		return parseServer(config, value)
@@ -125,6 +133,11 @@ func setting(config *Config, key, value string) error {
 		// go-mssqldb's logging and keepalive, and a name the server only
 		// records: nothing the driver does differently.
 	default:
+		if more != nil {
+			if ok, err := more(strings.ToLower(key), value); ok || err != nil {
+				return err
+			}
+		}
 		return fmt.Errorf("mssql: unknown setting %q", key)
 	}
 	return nil

@@ -18,6 +18,9 @@ type Batch struct {
 	encoders []encoder
 	rows     int
 	done     bool
+	// release, set by a Pool, gives the connection back once the batch is
+	// sent or abandoned.
+	release func()
 }
 
 // PrepareBatch starts an INSERT, such as "INSERT INTO events" or "INSERT
@@ -182,6 +185,7 @@ func (b *Batch) Send() (Result, error) {
 	}
 	c := b.c
 	b.done = true
+	defer b.finish()
 	w := c.wbuf[:0]
 	if b.rows > 0 {
 		w = b.appendBlock(w)
@@ -206,12 +210,14 @@ func (b *Batch) Abort() error {
 	}
 	b.done = true
 	_ = b.c.fail(ErrBatchDone)
+	b.finish()
 	return nil
 }
 
 func (b *Batch) check(err error) error {
 	if err != nil {
 		b.done = true
+		b.finish()
 	}
 	return err
 }
@@ -235,4 +241,12 @@ func (b *Batch) appendBlock(w []byte) []byte {
 	}
 	b.rows = 0
 	return w
+}
+
+// finish gives the connection back to the pool the batch came from, once.
+func (b *Batch) finish() {
+	if f := b.release; f != nil {
+		b.release = nil
+		f()
+	}
 }
