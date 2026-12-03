@@ -5,7 +5,7 @@
 // Tables of RFC 3454 (stringprep), as RFC 4013 (SASLprep) uses them, and
 // Unicode 17.0.0 normalization data for NFKC.
 
-package wire
+package saslprep
 
 // saslprepSpace is C.1.2: non-ASCII space, mapped to U+0020.
 var saslprepSpace = []runeRange{
