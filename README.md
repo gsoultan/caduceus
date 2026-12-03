@@ -306,6 +306,11 @@ statements from one to the next, as PgBouncer does from 1.21 with
 conn, err := caduceus.Connect(ctx, dsn, caduceus.Options{StatementCacheCapacity: -1})
 ```
 
+Or say so in the connection string, which is the only way through
+`database/sql`: `statement_cache_capacity=0`, or a `default_query_exec_mode`
+other than `cache_statement`, as written for pgx. `caduceus.ParseOptions`
+reads them; `Connect`, `ParsePoolConfig` and the `stdlib` driver all do.
+
 Nothing on the server then outlives a Sync. A statement is parsed into the
 unnamed statement in the same Sync that binds and runs it, so it makes no
 difference which server connection the pooler lends for it. A batch is one

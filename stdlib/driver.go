@@ -36,11 +36,18 @@ func (d Driver) Open(dsn string) (driver.Conn, error) {
 }
 
 // OpenConnector parses the connection string, once for every connection the
-// pool will open with it.
+// pool will open with it. The connections' Options come from it too, as
+// caduceus.ParseOptions reads them: statement_cache_capacity=0 or
+// default_query_exec_mode=exec turns the statement cache off, for a pooler in
+// transaction mode that does not follow prepared statements.
 func (Driver) OpenConnector(dsn string) (driver.Connector, error) {
 	config, err := wire.ParseConfig(dsn)
 	if err != nil {
 		return nil, err
 	}
-	return NewConnector(config, caduceus.Options{}), nil
+	options, err := caduceus.ParseOptions(dsn)
+	if err != nil {
+		return nil, err
+	}
+	return NewConnector(config, options), nil
 }

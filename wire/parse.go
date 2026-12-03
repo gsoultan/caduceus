@@ -30,8 +30,9 @@ import (
 //
 // Not supported, and refused rather than ignored: several hosts in one string,
 // and service files. Settings that only pgx understood (statement_cache_capacity,
-// default_query_exec_mode, pool_*) are dropped, so a string written for pgx
-// still connects.
+// default_query_exec_mode, pool_*) are not sent to the server, so a string
+// written for pgx still connects; caduceus.ParseOptions and
+// caduceus.ParsePoolConfig read them.
 func ParseConfig(connString string) (*Config, error) {
 	settings, err := parseSettings(connString)
 	if err != nil {
