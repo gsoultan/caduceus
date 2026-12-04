@@ -8,8 +8,9 @@ Package `caduceus/mysql` is a MySQL and MariaDB driver built the same way; see
 SQL Server and Azure SQL; see [SQL Server](#sql-server). Package
 `caduceus/clickhouse` is one for ClickHouse; see [ClickHouse](#clickhouse).
 Package `caduceus/mongo` is one for MongoDB, change streams included; see
-[MongoDB](#mongodb). Package `caduceus/cdc` is the change data capture
-interface they share.
+[MongoDB](#mongodb). Package `caduceus/oracle` is one for Oracle Database,
+LogMiner change data capture included; see [Oracle](#oracle). Package
+`caduceus/cdc` is the change data capture interface they share.
 
 ```go
 import "github.com/gsoultan/caduceus"
@@ -813,6 +814,41 @@ err = users.FindOne(ctx, bson.D{{"_id", res.InsertedID}}).Decode(&user)
 | **Change streams** | `Watch` on a collection, a database or the deployment, with full documents and pre-images, resuming by itself from its last resume token |
 | **CDC** | `Client.NewCDCSource` reads change streams as a `cdc.Source`: each change with its key, before and after, and a `Position` to resume from |
 
+## Oracle
+
+Package `caduceus/oracle` is an Oracle Database driver built the same way: the
+TNS and TTC protocols from the wire up, standard library only, in the same
+module. There is no Oracle client, no Instant Client and no cgo.
+`caduceus/oracle/stdlib` is its `database/sql` driver.
+
+```go
+import "github.com/gsoultan/caduceus/oracle"
+
+conn, err := oracle.Connect(ctx, "oracle://app:secret@db:1521/ORCLPDB1")
+if err != nil {
+	return err
+}
+defer conn.Close(ctx)
+
+var name string
+err = conn.QueryRow(ctx, "SELECT name FROM users WHERE id = :1", 42).Scan(&name)
+```
+
+| | |
+| :--- | :--- |
+| **Connect** | `oracle://user:password@host:1521/service`, or `?sid=` for a SID; `role=sysdba` or `sysoper`; `tls=true` (or `insecure`) with `tls_server_name`, and `Config.TLS` for any `*tls.Config`; `connect_timeout`, `prefetch_rows`, `program`. Listener redirects are followed. Native network encryption is negotiated off. The O5LOGON login with the 11g (6949) and 12c (18453, PBKDF2-SHA512) verifiers; the password never crosses the network |
+| **Query** | `Exec`, `Query`, `QueryRow`; arguments are `:1`, `:2` or `:name`, bound by the server and never interpolated, or `oracle.NamedArg` (`sql.Named` through database/sql). Rows are prefetched, 256 at a time by default, the first batch in the same round trip as the execute. Cursors are closed at the head of the next call, at no round trip of their own |
+| **Types** | `VARCHAR2`, `NVARCHAR2`, `CHAR`, `NCHAR`, `LONG`; `NUMBER` as `int64` when it fits and as `oracle.Number`, its exact decimal text, when it does not; `BINARY_FLOAT`, `BINARY_DOUBLE`; `DATE`, `TIMESTAMP`, `WITH TIME ZONE` (its offset kept) and `WITH LOCAL TIME ZONE`; `INTERVAL DAY TO SECOND` as `time.Duration` and `YEAR TO MONTH` as `oracle.IntervalYM`; `RAW`, `LONG RAW`; `CLOB`, `NCLOB` and `BLOB` read in full in the same fetch and bound from a string or `[]byte` of any size; `ROWID`, `UROWID`; 23ai `BOOLEAN`. Character sets AL32UTF8, UTF8, AL16UTF16, US7ASCII, WE8ISO8859P1 and WE8MSWIN1252 |
+| **PL/SQL** | anonymous blocks and procedure calls, with `oracle.Out` (`sql.Out` through database/sql) for OUT and IN OUT arguments |
+| **Transactions** | `Begin`, `BeginTx` with `READ COMMITTED`, `SERIALIZABLE` or read only; `BeginFunc` commits on nil and rolls back on an error or a panic. Outside a transaction each statement commits |
+| **Cancellation** | a context that ends during a call closes the connection, since TTC has no cancel the driver can rely on; the call returns the context's error |
+| **Errors** | `*oracle.Error` with the ORA- code, message and the position in the statement; `oracle.IsCode(err, oracle.CodeUniqueViolation)` and the other constants |
+| **database/sql** | `sql.Open("caduceus-oracle", dsn)` or `sql.OpenDB(stdlib.NewConnector(config))`, with column types, precision and scale. `sql.Conn.Raw` gives the `*oracle.Conn` |
+| **CDC** | `NewLogMinerSource` reads committed changes through LogMiner as a `cdc.Source`: inserts, updates with their old values, deletes, the key from the primary key, `TRUNCATE` and DDL. Only committed transactions are emitted, in commit order, with rolled-back statements and savepoints left out. Large values written in the same statement are folded into it. A CDB root or non-CDB adds the online and archived logs itself; in a PDB, `LogMinerOptions.PDB` mines it in place. Each change's `Position` is a restart SCN and a commit SCN, so a new source resumes from the last one it acknowledged without repeating or losing a transaction. Needs supplemental logging and `LOGMINING`; archive log mode to resume across log switches |
+
+CI tests against Oracle 23ai Free. The protocol is the one 12.2 and later
+speak, so 19c and 21c should work as well.
+
 ## Packages
 
 | Package | Contents |
@@ -830,6 +866,8 @@ err = users.FindOne(ctx, bson.D{{"_id", res.InsertedID}}).Decode(&user)
 | `caduceus/clickhouse/stdlib` | the `database/sql` driver for ClickHouse, registered as `caduceus-clickhouse` |
 | `caduceus/mongo` | MongoDB: `Client`, `Database`, `Collection`, `Cursor`, `Session`, `ChangeStream`, `Config` and `ParseConfig`, `CommandTracer`, OP_MSG, its logins, topology and server selection |
 | `caduceus/mongo/bson` | BSON: `Marshal`, `Unmarshal`, `D`, `M`, `A`, `Raw`, `ObjectID`, `Decimal128` and the other BSON types, Extended JSON |
+| `caduceus/oracle` | Oracle Database: `Conn`, `Rows`, `Row`, `Tx`, `Config` and `ParseConfig`, `Number`, `Out`, `LogMinerSource`, TNS, TTC and the O5LOGON login |
+| `caduceus/oracle/stdlib` | the `database/sql` driver for Oracle, registered as `caduceus-oracle` |
 | `caduceus/cdc` | the change data capture interface every database's source implements: `Source`, `Change`, `Position`, `Acker` |
 | `caduceus/gss` | Kerberos login, `wire.Config.NewGSS = gss.New`, and GSSAPI encryption with `gssencmode`; a module of its own, on gokrb5, so that only a program that asks for Kerberos downloads it |
 
@@ -842,6 +880,7 @@ MYSQL_URL='mysql://root:…@127.0.0.1:3306/app' go test -race ./mysql/...  # MyS
 MSSQL_URL='sqlserver://sa:…@127.0.0.1:1433?TrustServerCertificate=true' go test -race ./mssql/...  # SQL Server
 CLICKHOUSE_URL='clickhouse://default:…@127.0.0.1:9000/default' go test -race ./clickhouse/...  # ClickHouse
 MONGO_URL='mongodb://root:…@127.0.0.1:27017/' go test -race ./mongo/...  # MongoDB; a replica set for transactions and change streams
+ORACLE_URL='oracle://app:…@127.0.0.1:1521/FREEPDB1' ORACLE_LOGMINER_URL='oracle://system:…@127.0.0.1:1521/FREEPDB1' go test -race ./oracle/...  # Oracle
 ```
 
 Two more variables add tests that need more than one server. `POOLER_URL`
