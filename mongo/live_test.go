@@ -242,3 +242,46 @@ func TestLiveChangeStreamAndCDC(t *testing.T) {
 }
 
 func cdcPosition(s string) cdc.Position { return cdc.Position(s) }
+
+// A change stream whose cursor the server loses resumes by itself, from
+// the last event, without repeating or missing one.
+func TestLiveChangeStreamResumesAfterKilledCursor(t *testing.T) {
+	c := liveClient(t)
+	if c.Topology() == TopologySingle {
+		t.Skip("needs a replica set")
+	}
+	coll := liveCollection(t, c)
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	defer cancel()
+	if _, err := coll.InsertOne(ctx, bson.D{{Key: "_id", Value: 0}}); err != nil {
+		t.Fatal(err)
+	}
+	cs, err := coll.Watch(ctx, nil, ChangeStreamOptions{MaxAwaitTime: 200 * time.Millisecond})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cs.Close(ctx)
+	if _, err := coll.InsertOne(ctx, bson.D{{Key: "_id", Value: 1}}); err != nil {
+		t.Fatal(err)
+	}
+	if !cs.Next(ctx) {
+		t.Fatal(cs.Err())
+	}
+	// Kill the cursor from another connection.
+	if _, err := coll.Database().RunCommand(ctx, bson.D{{Key: "killCursors", Value: coll.Name()}, {Key: "cursors", Value: bson.A{cs.cursor.ID()}}}, nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := coll.InsertOne(ctx, bson.D{{Key: "_id", Value: 2}}); err != nil {
+		t.Fatal(err)
+	}
+	var ev ChangeEvent
+	if !cs.Next(ctx) {
+		t.Fatalf("after the cursor was killed: %v", cs.Err())
+	}
+	if err := cs.Decode(&ev); err != nil {
+		t.Fatal(err)
+	}
+	if id, _ := ev.DocumentKey.Lookup("_id").Int(); id != 2 || ev.OperationType != "insert" {
+		t.Fatalf("resumed at %s %s", ev.OperationType, ev.DocumentKey)
+	}
+}

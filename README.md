@@ -7,6 +7,9 @@ Package `caduceus/mysql` is a MySQL and MariaDB driver built the same way; see
 [MySQL and MariaDB](#mysql-and-mariadb). Package `caduceus/mssql` is one for
 SQL Server and Azure SQL; see [SQL Server](#sql-server). Package
 `caduceus/clickhouse` is one for ClickHouse; see [ClickHouse](#clickhouse).
+Package `caduceus/mongo` is one for MongoDB, change streams included; see
+[MongoDB](#mongodb). Package `caduceus/cdc` is the change data capture
+interface they share.
 
 ```go
 import "github.com/gsoultan/caduceus"
@@ -772,6 +775,42 @@ CLICKHOUSE_DSN='clickhouse://default:…@127.0.0.1:9000/default' \
   go test -run='^$' -bench=ClickHouse ./benchmarks
 ```
 
+## MongoDB
+
+Package `caduceus/mongo` is a MongoDB driver built the same way: from the
+protocol up, standard library only, in the same module. `caduceus/mongo/bson`
+is its BSON: `D`, `M`, `A`, structs with `bson` tags, every BSON type
+including `Decimal128`, `Raw` for reading a document in place, and Extended
+JSON.
+
+```go
+import (
+	"github.com/gsoultan/caduceus/mongo"
+	"github.com/gsoultan/caduceus/mongo/bson"
+)
+
+client, err := mongo.Connect(ctx, "mongodb://app:secret@db1,db2,db3/?replicaSet=rs0")
+if err != nil {
+	return err
+}
+defer client.Disconnect(ctx)
+
+users := client.Database("shop").Collection("users")
+res, err := users.InsertOne(ctx, User{Name: "ada"})
+err = users.FindOne(ctx, bson.D{{"_id", res.InsertedID}}).Decode(&user)
+```
+
+| | |
+| :--- | :--- |
+| **Connect** | `mongodb://` and `mongodb+srv://` (SRV and TXT records), TLS with `tlsCAFile`, `tlsCertificateKeyFile` and its password, SCRAM-SHA-256 with SASLprep, SCRAM-SHA-1, PLAIN (LDAP) and MONGODB-X509; zlib compression. An option caduceus does not know is refused rather than ignored. MongoDB 4.2 and later |
+| **Topology** | standalone, replica set and sharded cluster, followed as the SDAM spec says: a monitor per server, members discovered from the seeds, a stale primary ignored by its election id. Read preferences `primary` … `nearest` with tag sets, `maxStalenessSeconds` and the latency window. A pool per server, cleared on a failover |
+| **CRUD** | `InsertOne`, `InsertMany`, `UpdateOne`, `UpdateMany`, `UpdateByID`, `ReplaceOne`, `DeleteOne`, `DeleteMany`, `Find`, `FindOne`, `FindOneAndUpdate`, `FindOneAndReplace`, `FindOneAndDelete`, `CountDocuments`, `EstimatedDocumentCount`, `Distinct`, `Aggregate`, `BulkWrite` (ordered or not), indexes, `RunCommand`. Inserts are sent as OP_MSG document sequences, split to the server's batch and message limits |
+| **Sessions** | every operation in a session, implicit or the one `NewSessionContext` carries; causal consistency, snapshot reads, `$clusterTime` gossip |
+| **Transactions** | `StartTransaction`, `CommitTransaction`, `AbortTransaction`, and `WithTransaction`, which retries on `TransientTransactionError` and the commit on `UnknownTransactionCommitResult` |
+| **Retries** | retryable writes and reads, once, after a network error or a failover |
+| **Change streams** | `Watch` on a collection, a database or the deployment, with full documents and pre-images, resuming by itself from its last resume token |
+| **CDC** | `Client.NewCDCSource` reads change streams as a `cdc.Source`: each change with its key, before and after, and a `Position` to resume from |
+
 ## Packages
 
 | Package | Contents |
@@ -787,6 +826,9 @@ CLICKHOUSE_DSN='clickhouse://default:…@127.0.0.1:9000/default' \
 | `caduceus/mssql/stdlib` | the `database/sql` driver for SQL Server, registered as `caduceus-sqlserver` |
 | `caduceus/clickhouse` | ClickHouse: `Conn`, `Pool`, `Rows`, `Row`, `Batch`, `Config` and `ParseConfig`, `CollectRows` and the `RowTo…` functions, `QueryTracer`, the native protocol and its column types |
 | `caduceus/clickhouse/stdlib` | the `database/sql` driver for ClickHouse, registered as `caduceus-clickhouse` |
+| `caduceus/mongo` | MongoDB: `Client`, `Database`, `Collection`, `Cursor`, `Session`, `ChangeStream`, `Config` and `ParseConfig`, `CommandTracer`, OP_MSG, its logins, topology and server selection |
+| `caduceus/mongo/bson` | BSON: `Marshal`, `Unmarshal`, `D`, `M`, `A`, `Raw`, `ObjectID`, `Decimal128` and the other BSON types, Extended JSON |
+| `caduceus/cdc` | the change data capture interface every database's source implements: `Source`, `Change`, `Position`, `Acker` |
 | `caduceus/gss` | Kerberos login, `wire.Config.NewGSS = gss.New`, and GSSAPI encryption with `gssencmode`; a module of its own, on gokrb5, so that only a program that asks for Kerberos downloads it |
 
 ## Testing
@@ -797,6 +839,7 @@ DATABASE_URL='postgres://…' go test -race ./...       # adds the live tests
 MYSQL_URL='mysql://root:…@127.0.0.1:3306/app' go test -race ./mysql/...  # MySQL or MariaDB
 MSSQL_URL='sqlserver://sa:…@127.0.0.1:1433?TrustServerCertificate=true' go test -race ./mssql/...  # SQL Server
 CLICKHOUSE_URL='clickhouse://default:…@127.0.0.1:9000/default' go test -race ./clickhouse/...  # ClickHouse
+MONGO_URL='mongodb://root:…@127.0.0.1:27017/' go test -race ./mongo/...  # MongoDB; a replica set for transactions and change streams
 ```
 
 Two more variables add tests that need more than one server. `POOLER_URL`

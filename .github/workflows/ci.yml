@@ -82,6 +82,9 @@ jobs:
           - ./clickhouse FuzzParseConfig
           - ./clickhouse FuzzParseType
           - ./clickhouse FuzzReadReply
+          - ./mongo FuzzParseConfig
+          - ./mongo FuzzReadReply
+          - ./mongo/bson FuzzUnmarshal
     steps:
       - uses: actions/checkout@v5
       - uses: actions/setup-go@v6
@@ -222,3 +225,27 @@ jobs:
       - run: go test -race -count=1 ./clickhouse/...
       - name: Benchmarks against clickhouse-go
         run: cd benchmarks && go test -run='^$' -bench=ClickHouse -benchtime=100x ./...
+
+  live-mongo:
+    name: Against MongoDB ${{ matrix.version }}
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        version: ['6.0', '7.0', '8.0']
+    env:
+      MONGO_URL: mongodb://root:s3cr%C3%A9t@127.0.0.1:27017/?compressors=zlib
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-go@v6
+        with:
+          go-version: ${{ env.GO_VERSION }}
+      # A one-member replica set: transactions and change streams need one.
+      - name: Start a replica set
+        run: |
+          docker run -d --name mongo -p 27017:27017 mongo:${{ matrix.version }} --replSet rs0 --bind_ip_all
+          for i in $(seq 1 30); do docker exec mongo mongosh --quiet --eval 'db.runCommand({ping:1})' && break; sleep 1; done
+          docker exec mongo mongosh --quiet --eval 'rs.initiate({_id:"rs0",members:[{_id:0,host:"127.0.0.1:27017"}]})'
+          for i in $(seq 1 30); do docker exec mongo mongosh --quiet --eval 'db.hello().isWritablePrimary' | grep -q true && break; sleep 1; done
+          docker exec mongo mongosh --quiet --eval 'db.getSiblingDB("admin").createUser({user:"root",pwd:"s3cr\u00e9t",roles:["root"]})'
+      - run: go test -race -count=1 ./mongo/...
