@@ -385,7 +385,10 @@ jobs:
           # Druid service in one place.
           curl -sfL https://archive.apache.org/dist/druid/31.0.0/apache-druid-31.0.0-bin.tar.gz | tar xz -C "$RUNNER_TEMP"
           cd "$RUNNER_TEMP/apache-druid-31.0.0"
+          # Druid 31 runs on Java 17; the runner's default java is newer,
+          # and the task processes Druid forks use whatever java is first.
           export JAVA_HOME="$JAVA_HOME_17_X64"
+          export PATH="$JAVA_HOME/bin:$PATH"
           nohup ./bin/start-druid -m 8g > "$RUNNER_TEMP/druid.log" 2>&1 &
           for i in $(seq 1 180); do
             curl -sf -XPOST http://127.0.0.1:8888/druid/v2/sql -H 'Content-Type: application/json' \
