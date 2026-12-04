@@ -31,5 +31,6 @@
 // durations and vectors included. Compression is not offered: the standard
 // library has neither LZ4 nor Snappy.
 //
-// See the cdc subpackage for change data capture.
+// Session.NewScyllaCDCSource reads ScyllaDB's change data capture, its CDC
+// log tables, as a cdc.Source.
 package cassandra
