@@ -90,6 +90,7 @@ jobs:
           - ./cassandra FuzzDecode
           - ./cassandra FuzzDecodeMutation
           - ./cassandra FuzzReadSections
+          - ./cockroach FuzzMessage
           - ./oracle FuzzParseConfig
           - ./oracle FuzzParseRedo
           - ./oracle FuzzNumber
@@ -269,6 +270,26 @@ jobs:
       - run: go test -race -count=1 ./clickhouse/...
       - name: Benchmarks against clickhouse-go
         run: cd benchmarks && go test -run='^$' -bench=ClickHouse -benchtime=100x ./...
+
+  live-cockroach:
+    name: Against CockroachDB ${{ matrix.version }}
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        version: ['v24.3', 'v25.2']
+    env:
+      COCKROACH_URL: postgres://root@127.0.0.1:26257/defaultdb?sslmode=disable
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-go@v6
+        with:
+          go-version: ${{ env.GO_VERSION }}
+      - name: Start CockroachDB
+        run: |
+          docker run -d --name crdb -p 26257:26257 cockroachdb/cockroach:latest-${{ matrix.version }} start-single-node --insecure
+          for i in $(seq 1 60); do docker exec crdb cockroach sql --insecure -e 'SELECT 1' >/dev/null 2>&1 && break; sleep 2; done
+      - run: go test -race -count=1 ./cockroach/...
 
   live-cassandra:
     name: Against Cassandra ${{ matrix.version }}

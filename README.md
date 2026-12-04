@@ -847,6 +847,24 @@ err = s.QueryRow(ctx, "SELECT name FROM users WHERE id = ?", id).Scan(&name)
 
 CI tests against Cassandra 4.1 and 5.0 and ScyllaDB 6.2.
 
+## CockroachDB
+
+CockroachDB speaks PostgreSQL's protocol, so `caduceus` itself is its driver.
+Package `caduceus/cockroach` adds its change data capture:
+`NewChangefeedSource` runs a sinkless changefeed (`EXPERIMENTAL CHANGEFEED
+FOR`) on a connection of its own and reads it as a `cdc.Source`. It asks for
+before images, commit timestamps and resolved timestamps, holds changes
+until a resolved timestamp covers them, and hands them on in commit order:
+inserts, updates with `Before` and `After`, deletes with `Before`, the key
+from the primary key, and the changes of one transaction under one `TxID`.
+Each resolved timestamp is the `Position` of the last change it covers, so a
+source resumed from it reads each change once. Values keep their JSON
+form, with numbers as `json.Number` so that a `DECIMAL` or an `INT8` keeps
+its digits. `InitialScan` emits the tables' rows first; `Cursor` starts at a
+past time. A broken feed is started again from the last resolved timestamp.
+Rangefeeds must be on (`kv.rangefeed.enabled`). CI tests against
+CockroachDB 24.3 and 25.2.
+
 ## Oracle
 
 Package `caduceus/oracle` is an Oracle Database driver built the same way: the
@@ -901,6 +919,7 @@ speak, so 19c and 21c should work as well.
 | `caduceus/mongo` | MongoDB: `Client`, `Database`, `Collection`, `Cursor`, `Session`, `ChangeStream`, `Config` and `ParseConfig`, `CommandTracer`, OP_MSG, its logins, topology and server selection |
 | `caduceus/mongo/bson` | BSON: `Marshal`, `Unmarshal`, `D`, `M`, `A`, `Raw`, `ObjectID`, `Decimal128` and the other BSON types, Extended JSON |
 | `caduceus/cassandra` | Apache Cassandra and ScyllaDB: `Session`, `Iter`, `Row`, `Batch`, `Config` and `ParseConfig`, `UUID`, `Decimal`, `Duration`, `CommitLogSource`, `ScyllaCDCSource`, the native protocol, version 4 |
+| `caduceus/cockroach` | CockroachDB changefeeds as a `cdc.Source`: `ChangefeedSource`, `ChangefeedOptions` |
 | `caduceus/oracle` | Oracle Database: `Conn`, `Rows`, `Row`, `Tx`, `Config` and `ParseConfig`, `Number`, `Out`, `LogMinerSource`, TNS, TTC and the O5LOGON login |
 | `caduceus/oracle/stdlib` | the `database/sql` driver for Oracle, registered as `caduceus-oracle` |
 | `caduceus/cdc` | the change data capture interface every database's source implements: `Source`, `Change`, `Position`, `Acker` |
@@ -916,6 +935,7 @@ MSSQL_URL='sqlserver://sa:…@127.0.0.1:1433?TrustServerCertificate=true' go tes
 CLICKHOUSE_URL='clickhouse://default:…@127.0.0.1:9000/default' go test -race ./clickhouse/...  # ClickHouse
 MONGO_URL='mongodb://root:…@127.0.0.1:27017/' go test -race ./mongo/...  # MongoDB; a replica set for transactions and change streams
 CASSANDRA_URL='cassandra://cassandra:…@127.0.0.1:9042' CASSANDRA_CDC_DIR=/var/lib/cassandra/cdc_raw go test -race ./cassandra/...  # Cassandra or ScyllaDB
+COCKROACH_URL='postgres://root@127.0.0.1:26257/defaultdb?sslmode=disable' go test -race ./cockroach/...  # CockroachDB
 ORACLE_URL='oracle://app:…@127.0.0.1:1521/FREEPDB1' ORACLE_LOGMINER_URL='oracle://system:…@127.0.0.1:1521/FREEPDB1' go test -race ./oracle/...  # Oracle
 ```
 
