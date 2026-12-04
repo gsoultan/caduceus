@@ -14,6 +14,8 @@ import (
 	"os"
 	"sort"
 	"time"
+
+	"github.com/gsoultan/caduceus/internal/sockio"
 )
 
 // Authentication request codes, the first four bytes of an 'R' message.
@@ -131,6 +133,7 @@ func connect(ctx context.Context, config *Config, tlsConfig *tls.Config, version
 		_ = netConn.Close()
 		return nil, err
 	}
+	netConn = sockio.Wrap(netConn)
 
 	// A context ending mid-login has to interrupt a read already blocked, and a
 	// deadline in the past is how a connection is told to.
