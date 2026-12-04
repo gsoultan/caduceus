@@ -11,7 +11,8 @@ Package `caduceus/mongo` is one for MongoDB, change streams included; see
 [MongoDB](#mongodb). Package `caduceus/cassandra` is one for Apache Cassandra
 and ScyllaDB; see [Cassandra and ScyllaDB](#cassandra-and-scylladb). Package
 `caduceus/oracle` is one for Oracle Database,
-LogMiner change data capture included; see [Oracle](#oracle). Package
+LogMiner change data capture included; see [Oracle](#oracle). Package `caduceus/arangodb` is a client for
+ArangoDB; see [ArangoDB](#arangodb). Package
 `caduceus/cdc` is the change data capture interface they share.
 
 ```go
@@ -900,6 +901,34 @@ err = conn.QueryRow(ctx, "SELECT name FROM users WHERE id = :1", 42).Scan(&name)
 CI tests against Oracle 23ai Free. The protocol is the one 12.2 and later
 speak, so 19c and 21c should work as well.
 
+## ArangoDB
+
+Package `caduceus/arangodb` is a client for ArangoDB's HTTP API, standard
+library only, in the same module.
+
+```go
+import "github.com/gsoultan/caduceus/arangodb"
+
+client, err := arangodb.Connect(ctx, "arangodb://root:secret@localhost:8529/shop")
+if err != nil {
+	return err
+}
+defer client.Close()
+
+names, err := arangodb.All[string](ctx, client,
+	"FOR u IN users FILTER u.age >= @min RETURN u.name", map[string]any{"min": 21})
+```
+
+| | |
+| :--- | :--- |
+| **Connect** | `arangodb://user:password@host:8529/database`, `arangodbs://` for HTTPS, with basic authentication; `Use` reaches another database over the same connections. The password never follows a redirect to another host |
+| **AQL** | `Query` and `QueryWith` with bind parameters (`@value`, `@@collection`); a `Cursor` fetches a batch at a time (`batch_size`), and `Close` frees one left unread on the server, even after its context is done. Options for counts, full counts, streaming cursors, a server-side time limit and a memory limit. `All[T]` decodes every result |
+| **Documents** | `CreateDocument`, `ReadDocument`, `UpdateDocument`, `ReplaceDocument` and `RemoveDocument`, with `If-Match` revisions, `waitForSync` and the written document returned |
+| **Schema** | Collections (document and edge), databases, and named graphs with their edge definitions |
+| **Errors** | `*arangodb.Error` with the HTTP status, ArangoDB's error number and its message; `IsNotFound`, `IsConflict` and `IsPreconditionFailed`. Responses are bounded at 64 MiB |
+
+CI tests against ArangoDB 3.11 and 3.12.
+
 ## Packages
 
 | Package | Contents |
@@ -922,6 +951,7 @@ speak, so 19c and 21c should work as well.
 | `caduceus/cockroach` | CockroachDB changefeeds as a `cdc.Source`: `ChangefeedSource`, `ChangefeedOptions` |
 | `caduceus/oracle` | Oracle Database: `Conn`, `Rows`, `Row`, `Tx`, `Config` and `ParseConfig`, `Number`, `Out`, `LogMinerSource`, TNS, TTC and the O5LOGON login |
 | `caduceus/oracle/stdlib` | the `database/sql` driver for Oracle, registered as `caduceus-oracle` |
+| `caduceus/arangodb` | ArangoDB: `Client`, `Config` and `ParseConfig`, `Query`, `Cursor`, `All`, documents, collections, databases and graphs, `Error`, over HTTP |
 | `caduceus/cdc` | the change data capture interface every database's source implements: `Source`, `Change`, `Position`, `Acker` |
 | `caduceus/gss` | Kerberos login, `wire.Config.NewGSS = gss.New`, and GSSAPI encryption with `gssencmode`; a module of its own, on gokrb5, so that only a program that asks for Kerberos downloads it |
 
@@ -937,6 +967,7 @@ MONGO_URL='mongodb://root:…@127.0.0.1:27017/' go test -race ./mongo/...  # Mon
 CASSANDRA_URL='cassandra://cassandra:…@127.0.0.1:9042' CASSANDRA_CDC_DIR=/var/lib/cassandra/cdc_raw go test -race ./cassandra/...  # Cassandra or ScyllaDB
 COCKROACH_URL='postgres://root@127.0.0.1:26257/defaultdb?sslmode=disable' go test -race ./cockroach/...  # CockroachDB
 ORACLE_URL='oracle://app:…@127.0.0.1:1521/FREEPDB1' ORACLE_LOGMINER_URL='oracle://system:…@127.0.0.1:1521/FREEPDB1' go test -race ./oracle/...  # Oracle
+ARANGO_URL='arangodb://root:secret@127.0.0.1:8529' go test -race ./arangodb/...  # ArangoDB
 ```
 
 Two more variables add tests that need more than one server. `POOLER_URL`
