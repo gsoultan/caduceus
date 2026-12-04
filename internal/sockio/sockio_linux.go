@@ -26,6 +26,8 @@ func (c *Conn) Read(p []byte) (int, error) {
 		return c.Conn.Read(p)
 	}
 	r := &c.reader
+	r.mu.Lock()
+	defer r.mu.Unlock()
 	r.p, r.n, r.errno = p, 0, 0
 	err := c.raw.Read(r.run)
 	n, errno := r.n, r.errno
@@ -64,6 +66,8 @@ func (c *Conn) Write(p []byte) (int, error) {
 		return c.Conn.Write(p)
 	}
 	w := &c.writer
+	w.mu.Lock()
+	defer w.mu.Unlock()
 	w.p, w.n, w.errno = p, 0, 0
 	err := c.raw.Write(w.run)
 	n, errno := w.n, w.errno

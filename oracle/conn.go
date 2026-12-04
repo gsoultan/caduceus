@@ -13,6 +13,8 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+
+	"github.com/gsoultan/caduceus/internal/sockio"
 )
 
 // Conn is one session with an Oracle database. It is not safe for
@@ -94,6 +96,7 @@ func ConnectConfig(ctx context.Context, config *Config) (*Conn, error) {
 		if err != nil {
 			return nil, err
 		}
+		nc = sockio.Wrap(nc)
 		if config.TLS != nil {
 			tc := tls.Client(nc, c.config.TLS)
 			if err := tc.HandshakeContext(ctx); err != nil {

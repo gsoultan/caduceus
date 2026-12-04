@@ -15,6 +15,8 @@ import (
 	"time"
 
 	"github.com/gsoultan/caduceus/mongo/bson"
+
+	"github.com/gsoultan/caduceus/internal/sockio"
 )
 
 // minWireVersion is MongoDB 4.2, the oldest server caduceus speaks to:
@@ -59,6 +61,7 @@ func dial(ctx context.Context, address string, config *Config, monitor bool) (*c
 	if err != nil {
 		return nil, &NetworkError{Address: address, Err: err}
 	}
+	nc = sockio.Wrap(nc)
 	if config.TLS != nil {
 		cfg := config.TLS.Clone()
 		if cfg.ServerName == "" || config.srvHost != "" {

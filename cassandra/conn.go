@@ -14,6 +14,8 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+
+	"github.com/gsoultan/caduceus/internal/sockio"
 )
 
 // conn is one connection to a node. Requests are multiplexed over it by
@@ -63,6 +65,7 @@ func dial(ctx context.Context, addr string, config *Config, keyspace string) (*c
 	if err != nil {
 		return nil, &connError{addr: addr, err: err}
 	}
+	nc = sockio.Wrap(nc)
 	if config.TLS != nil {
 		tc := config.TLS.Clone()
 		if tc.ServerName == "" {
