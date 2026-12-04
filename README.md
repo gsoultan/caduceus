@@ -11,7 +11,8 @@ Package `caduceus/mongo` is one for MongoDB, change streams included; see
 [MongoDB](#mongodb). Package `caduceus/cassandra` is one for Apache Cassandra
 and ScyllaDB; see [Cassandra and ScyllaDB](#cassandra-and-scylladb). Package
 `caduceus/oracle` is one for Oracle Database,
-LogMiner change data capture included; see [Oracle](#oracle). Package
+LogMiner change data capture included; see [Oracle](#oracle). Package `caduceus/hive` is a client for
+HiveServer2 and the Spark Thrift Server; see [Hive and Spark SQL](#hive-and-spark-sql). Package
 `caduceus/cdc` is the change data capture interface they share.
 
 ```go
@@ -900,6 +901,48 @@ err = conn.QueryRow(ctx, "SELECT name FROM users WHERE id = :1", 42).Scan(&name)
 CI tests against Oracle 23ai Free. The protocol is the one 12.2 and later
 speak, so 19c and 21c should work as well.
 
+## Hive and Spark SQL
+
+Package `caduceus/hive` is a client for HiveServer2 and the Spark Thrift
+Server, which share the TCLIService protocol, written on the standard
+library alone, with its own Thrift codec. It is in the same module.
+
+```go
+import "github.com/gsoultan/caduceus/hive"
+
+client, err := hive.Open(ctx, "hive://user:password@localhost:10000/default")
+if err != nil {
+	return err
+}
+defer client.Close()
+
+rows, err := client.Query(ctx, "SELECT name, total FROM sales WHERE day = ?", day)
+if err != nil {
+	return err
+}
+defer rows.Close()
+for rows.Next() {
+	var name string
+	var total int64
+	if err := rows.Scan(&name, &total); err != nil {
+		return err
+	}
+}
+return rows.Err()
+```
+
+| | |
+| :--- | :--- |
+| **Connect** | `hive://user:password@host:10000/database`, `hives://` for TLS. The binary transport logs in with SASL PLAIN (the servers' NONE, LDAP and CUSTOM modes) or `auth=NOSASL`; `transport=http` goes over HTTP with basic authentication, to `http_path`. Any other option is a hiveconf setting for the session. Kerberos is not supported |
+| **Sessions** | A pool of sessions, one per connection; `WithConn` for statements that depend on each other, such as `SET` then a query |
+| **Statements** | Run asynchronously and polled; cancelling the context cancels the statement on the server. Results come in batches by column (`fetch_size`, 10,000 rows by default). `?` placeholders become SQL literals on the client, since the servers take no parameters: strings with backslash escapes, `[]byte` as `unhex`, `time.Time` as a `TIMESTAMP` literal |
+| **Types** | `BOOLEAN` as `bool`, the integers as `int64`, `FLOAT` and `DOUBLE` as `float64`, `TIMESTAMP` and `DATE` as `time.Time`, `BINARY` as `[]byte`, and `STRING`, `VARCHAR`, `CHAR`, `DECIMAL`, the intervals and the complex types (as the server's JSON text) as `string` |
+| **Catalog** | `Schemas`, `Tables` and `TableColumns`, as JDBC's metadata calls have them; `Version` |
+| **Errors** | `*hive.Error` with the SQL state, the server's error code and its message; `*hive.AuthError` for a refused login. Replies are bounded at 256 MiB, and the Thrift decoder and the placeholder binder are fuzzed |
+
+CI tests against Hive 4.0.1 and Spark 3.5.3, over the binary and HTTP
+transports.
+
 ## Packages
 
 | Package | Contents |
@@ -922,6 +965,7 @@ speak, so 19c and 21c should work as well.
 | `caduceus/cockroach` | CockroachDB changefeeds as a `cdc.Source`: `ChangefeedSource`, `ChangefeedOptions` |
 | `caduceus/oracle` | Oracle Database: `Conn`, `Rows`, `Row`, `Tx`, `Config` and `ParseConfig`, `Number`, `Out`, `LogMinerSource`, TNS, TTC and the O5LOGON login |
 | `caduceus/oracle/stdlib` | the `database/sql` driver for Oracle, registered as `caduceus-oracle` |
+| `caduceus/hive` | HiveServer2 and the Spark Thrift Server: `Client`, `Conn`, `Config` and `ParseConfig`, `Query`, `Rows`, `Column`, `Bind`, `Literal`, `Error`, over Thrift (binary with SASL, or HTTP) |
 | `caduceus/cdc` | the change data capture interface every database's source implements: `Source`, `Change`, `Position`, `Acker` |
 | `caduceus/gss` | Kerberos login, `wire.Config.NewGSS = gss.New`, and GSSAPI encryption with `gssencmode`; a module of its own, on gokrb5, so that only a program that asks for Kerberos downloads it |
 
@@ -937,6 +981,7 @@ MONGO_URL='mongodb://root:…@127.0.0.1:27017/' go test -race ./mongo/...  # Mon
 CASSANDRA_URL='cassandra://cassandra:…@127.0.0.1:9042' CASSANDRA_CDC_DIR=/var/lib/cassandra/cdc_raw go test -race ./cassandra/...  # Cassandra or ScyllaDB
 COCKROACH_URL='postgres://root@127.0.0.1:26257/defaultdb?sslmode=disable' go test -race ./cockroach/...  # CockroachDB
 ORACLE_URL='oracle://app:…@127.0.0.1:1521/FREEPDB1' ORACLE_LOGMINER_URL='oracle://system:…@127.0.0.1:1521/FREEPDB1' go test -race ./oracle/...  # Oracle
+HIVE_URL='hive://127.0.0.1:10000/default' go test -race ./hive/...  # HiveServer2 or the Spark Thrift Server
 ```
 
 Two more variables add tests that need more than one server. `POOLER_URL`
