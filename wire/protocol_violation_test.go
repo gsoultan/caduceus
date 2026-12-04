@@ -33,6 +33,10 @@ func TestLoginViolationSaysWhatTheServerSent(t *testing.T) {
 		name:   "a byte that is no message",
 		answer: message('@', []byte{1, 2}),
 		want:   []string{"'@'", "unknown"},
+		// Asked for 3.2, a first byte that begins no startup message is
+		// a refusal of the version, as CockroachDB's HTTP/2 answer is;
+		// asked for 3.0, it is the protocol violation.
+		extra: "&max_protocol_version=3.0",
 	}, {
 		name:   "a 3.0 cancel key of the wrong length",
 		answer: loggedIn(32),
