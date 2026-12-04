@@ -38,6 +38,10 @@ jobs:
             echo "::error::caduceus must not depend on any module"; exit 1
           fi
       - run: go test -race -count=1 ./... && (cd gss && go test -race -count=1 ./...)
+      # Consumers build for 32-bit targets (Android arm): a constant that
+      # overflows int there is a compile error, not a warning.
+      - name: 32-bit build
+        run: GOARCH=386 go vet ./...
 
   # Linux is where the live tests run; these build and run the unit tests
   # where the kernel differs, for the code with a file per system: the read

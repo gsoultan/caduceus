@@ -5,6 +5,7 @@ package clickhouse
 import (
 	"encoding/binary"
 	"fmt"
+	"math"
 	"reflect"
 )
 
@@ -106,9 +107,12 @@ func (col *lowCardinalityColumn) indexIn(b []byte, i int) int {
 	case 4:
 		return int(binary.LittleEndian.Uint32(p))
 	}
+	// Clamped to what an int holds, which on 32-bit platforms is far less
+	// than an index can say; no dictionary is that large, so it is never
+	// found and reads as out of range.
 	v := binary.LittleEndian.Uint64(p)
-	if v > 1<<62 {
-		return 1 << 62
+	if v > math.MaxInt {
+		return math.MaxInt
 	}
 	return int(v)
 }
