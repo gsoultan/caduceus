@@ -235,3 +235,6 @@ func commandName(body []byte) string {
 
 // Version is caduceus's MongoDB driver version, sent to the server.
 const Version = "0.1.0"
+
+// Close closes the connection; it is what the pool calls.
+func (c *conn) Close(context.Context) error { return c.close() }

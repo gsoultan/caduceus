@@ -20,9 +20,7 @@ type Config struct {
 	// Direct talks to the one host given, whatever it is, rather than
 	// discovering the deployment.
 	Direct bool
-	// LoadBalanced is a deployment behind a load balancer (Atlas serverless
-	// and some proxies): every operation goes to the one address, and a
-	// cursor or transaction keeps its connection.
+	// LoadBalanced is not supported yet; it must stay false.
 	LoadBalanced bool
 
 	// Auth is the login; nil logs in as nobody.

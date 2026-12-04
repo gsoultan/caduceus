@@ -166,7 +166,9 @@ func (c *Config) applyOptions(values url.Values, srv bool) error {
 		case "directconnection":
 			c.Direct, err = boolean()
 		case "loadbalanced":
-			c.LoadBalanced, err = boolean()
+			if v == "true" {
+				return fmt.Errorf("loadBalanced is not supported yet")
+			}
 		case "authsource":
 			if c.Auth == nil {
 				c.Auth = &Credential{}
@@ -451,7 +453,9 @@ func (c *Config) resolveSRV(ctx context.Context, r *net.Resolver) error {
 					c.ReplicaSet = v[0]
 				}
 			case "loadbalanced":
-				c.LoadBalanced = v[0] == "true"
+				if v[0] == "true" {
+					return fmt.Errorf("mongo: loadBalanced is not supported yet")
+				}
 			default:
 				return fmt.Errorf("mongo: TXT record option %q is not allowed", k)
 			}
