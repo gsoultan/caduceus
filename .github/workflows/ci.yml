@@ -83,6 +83,15 @@ jobs:
           - ./clickhouse FuzzParseConfig
           - ./clickhouse FuzzParseType
           - ./clickhouse FuzzReadReply
+          - ./mongo FuzzParseConfig
+          - ./mongo FuzzReadReply
+          - ./mongo/bson FuzzUnmarshal
+          - ./cassandra FuzzParseConfig
+          - ./cassandra FuzzDecode
+          - ./oracle FuzzParseConfig
+          - ./oracle FuzzParseRedo
+          - ./oracle FuzzNumber
+          - ./oracle FuzzReadReply
     steps:
       - uses: actions/checkout@v5
       - uses: actions/setup-go@v6
@@ -204,6 +213,31 @@ jobs:
       - name: Benchmarks against go-mssqldb
         run: cd benchmarks && go test -run='^$' -bench=MSSQL -benchtime=100x ./...
 
+  live-oracle:
+    name: Against Oracle 23ai Free
+    runs-on: ubuntu-latest
+    services:
+      oracle:
+        image: gvenzl/oracle-free:23-slim
+        env:
+          ORACLE_PASSWORD: Secret123
+          APP_USER: app
+          APP_USER_PASSWORD: AppPass1
+        ports: ['1521:1521']
+        options: >-
+          --health-cmd healthcheck.sh
+          --health-interval 5s --health-timeout 10s --health-retries 60
+    env:
+      ORACLE_URL: oracle://app:AppPass1@127.0.0.1:1521/FREEPDB1
+      ORACLE_LOGMINER_URL: oracle://system:Secret123@127.0.0.1:1521/FREEPDB1
+      ORACLE_CDB_URL: oracle://system:Secret123@127.0.0.1:1521/FREE
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-go@v6
+        with:
+          go-version: ${{ env.GO_VERSION }}
+      - run: go test -race -count=1 ./oracle/...
+
   live-clickhouse:
     name: Against ClickHouse ${{ matrix.version }}
     runs-on: ubuntu-latest
@@ -233,3 +267,68 @@ jobs:
       - run: go test -race -count=1 ./clickhouse/...
       - name: Benchmarks against clickhouse-go
         run: cd benchmarks && go test -run='^$' -bench=ClickHouse -benchtime=100x ./...
+
+  live-cassandra:
+    name: Against Cassandra ${{ matrix.version }}
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        version: ['4.1', '5.0']
+    env:
+      CASSANDRA_URL: cassandra://cassandra:cassandra@127.0.0.1:9042
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-go@v6
+        with:
+          go-version: ${{ env.GO_VERSION }}
+      # PasswordAuthenticator for the login, and CDC on for the cdc_raw reader.
+      - name: Start Cassandra
+        run: |
+          docker run -d --name cass -p 9042:9042 -e MAX_HEAP_SIZE=1G -e HEAP_NEWSIZE=200M --entrypoint bash cassandra:${{ matrix.version }} -c "sed -i 's/^authenticator: .*/authenticator: PasswordAuthenticator/; s/^cdc_enabled: .*/cdc_enabled: true/' /etc/cassandra/cassandra.yaml && exec docker-entrypoint.sh cassandra -f"
+          for i in $(seq 1 100); do docker exec cass cqlsh -u cassandra -p cassandra -e 'describe keyspaces' >/dev/null 2>&1 && break; sleep 3; done
+      - run: go test -race -count=1 ./cassandra/...
+
+  live-scylla:
+    name: Against ScyllaDB ${{ matrix.version }}
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        version: ['6.2']
+    env:
+      CASSANDRA_URL: scylla://127.0.0.1:9042?discovery=false
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-go@v6
+        with:
+          go-version: ${{ env.GO_VERSION }}
+      - name: Start ScyllaDB
+        run: |
+          docker run -d --name scylla -p 9042:9042 scylladb/scylla:${{ matrix.version }} --smp 1 --memory 750M --overprovisioned 1 --developer-mode 1
+          for i in $(seq 1 100); do docker exec scylla cqlsh -e 'describe keyspaces' >/dev/null 2>&1 && break; sleep 3; done
+      - run: go test -race -count=1 ./cassandra/...
+
+  live-mongo:
+    name: Against MongoDB ${{ matrix.version }}
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        version: ['6.0', '7.0', '8.0']
+    env:
+      MONGO_URL: mongodb://root:s3cr%C3%A9t@127.0.0.1:27017/?compressors=zlib
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-go@v6
+        with:
+          go-version: ${{ env.GO_VERSION }}
+      # A one-member replica set: transactions and change streams need one.
+      - name: Start a replica set
+        run: |
+          docker run -d --name mongo -p 27017:27017 mongo:${{ matrix.version }} --replSet rs0 --bind_ip_all
+          for i in $(seq 1 30); do docker exec mongo mongosh --quiet --eval 'db.runCommand({ping:1})' && break; sleep 1; done
+          docker exec mongo mongosh --quiet --eval 'rs.initiate({_id:"rs0",members:[{_id:0,host:"127.0.0.1:27017"}]})'
+          for i in $(seq 1 30); do docker exec mongo mongosh --quiet --eval 'db.hello().isWritablePrimary' | grep -q true && break; sleep 1; done
+          docker exec mongo mongosh --quiet --eval 'db.getSiblingDB("admin").createUser({user:"root",pwd:"s3cr\u00e9t",roles:["root"]})'
+      - run: go test -race -count=1 ./mongo/...
