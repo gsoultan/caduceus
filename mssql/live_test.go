@@ -550,3 +550,31 @@ func TestLiveMaxValueSize(t *testing.T) {
 		t.Fatal("a value beyond MaxValueSize was read")
 	}
 }
+
+// A DateTimeOffset stores what go-mssqldb stored for a time.Time: the wall
+// time at the value's own offset in a column without one, and the instant with
+// its offset in a datetimeoffset column.
+func TestLiveDateTimeOffset(t *testing.T) {
+	c := connect(t)
+	ctx := t.Context()
+	at := time.Date(2024, 1, 2, 3, 4, 5, 123456700, time.FixedZone("", 7*3600))
+	var dt, dt2, dto, text string
+	err := c.QueryRow(ctx, `SELECT
+		CONVERT(nvarchar(30), CAST(@p1 AS datetime), 121),
+		CONVERT(nvarchar(30), CAST(@p1 AS datetime2(7)), 121),
+		CONVERT(nvarchar(40), @p1, 121),
+		CAST(@p1 AS nvarchar(40))`, DateTimeOffset(at)).Scan(&dt, &dt2, &dto, &text)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, got := range []struct{ name, got, want string }{
+		{"datetime", dt, "2024-01-02 03:04:05.123"},
+		{"datetime2", dt2, "2024-01-02 03:04:05.1234567"},
+		{"datetimeoffset", dto, "2024-01-02 03:04:05.1234567 +07:00"},
+		{"nvarchar", text, "2024-01-02 03:04:05.1234567 +07:00"},
+	} {
+		if got.got != got.want {
+			t.Errorf("%s: %q, want %q", got.name, got.got, got.want)
+		}
+	}
+}
