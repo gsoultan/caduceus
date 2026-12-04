@@ -95,6 +95,8 @@ jobs:
           - ./oracle FuzzParseRedo
           - ./oracle FuzzNumber
           - ./oracle FuzzReadReply
+          - ./druid FuzzRows
+          - ./druid FuzzParseConfig
     steps:
       - uses: actions/checkout@v5
       - uses: actions/setup-go@v6
@@ -366,3 +368,30 @@ jobs:
           for i in $(seq 1 30); do docker exec mongo mongosh --quiet --eval 'db.hello().isWritablePrimary' | grep -q true && break; sleep 1; done
           docker exec mongo mongosh --quiet --eval 'db.getSiblingDB("admin").createUser({user:"root",pwd:"s3cr\u00e9t",roles:["root"]})'
       - run: go test -race -count=1 ./mongo/...
+
+  live-druid:
+    name: Against Druid 31
+    runs-on: ubuntu-latest
+    env:
+      DRUID_URL: druid://127.0.0.1:8888
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-go@v6
+        with:
+          go-version: ${{ env.GO_VERSION }}
+      - name: Start Druid
+        run: |
+          # The single-machine distribution, which runs ZooKeeper and every
+          # Druid service in one place.
+          curl -sfL https://archive.apache.org/dist/druid/31.0.0/apache-druid-31.0.0-bin.tar.gz | tar xz -C "$RUNNER_TEMP"
+          cd "$RUNNER_TEMP/apache-druid-31.0.0"
+          export JAVA_HOME="$JAVA_HOME_17_X64"
+          nohup ./bin/start-druid -m 6g > "$RUNNER_TEMP/druid.log" 2>&1 &
+          for i in $(seq 1 180); do
+            curl -sf -XPOST http://127.0.0.1:8888/druid/v2/sql -H 'Content-Type: application/json' \
+              -d '{"query":"SELECT COUNT(*) FROM sys.servers WHERE server_type = '"'"'historical'"'"'"}' | grep -q '"EXPR\$0":1' && break
+            sleep 2
+          done
+      - run: go test -race -count=1 ./druid/...
+      - if: failure()
+        run: tail -100 "$RUNNER_TEMP/druid.log"
