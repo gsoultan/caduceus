@@ -11,7 +11,8 @@ Package `caduceus/mongo` is one for MongoDB, change streams included; see
 [MongoDB](#mongodb). Package `caduceus/cassandra` is one for Apache Cassandra
 and ScyllaDB; see [Cassandra and ScyllaDB](#cassandra-and-scylladb). Package
 `caduceus/oracle` is one for Oracle Database,
-LogMiner change data capture included; see [Oracle](#oracle). Package
+LogMiner change data capture included; see [Oracle](#oracle). Package `caduceus/qdrant` is a client for
+the Qdrant vector database; see [Qdrant](#qdrant). Package
 `caduceus/cdc` is the change data capture interface they share.
 
 ```go
@@ -900,6 +901,47 @@ err = conn.QueryRow(ctx, "SELECT name FROM users WHERE id = :1", 42).Scan(&name)
 CI tests against Oracle 23ai Free. The protocol is the one 12.2 and later
 speak, so 19c and 21c should work as well.
 
+## Qdrant
+
+Package `caduceus/qdrant` is a client for the Qdrant vector database over its
+gRPC API, standard library only, in the same module: gRPC goes over
+`net/http`'s HTTP/2 (`internal/grpcx`), in plain text with prior knowledge or
+over TLS, and protobuf is written and read field by field
+(`internal/protowire`), without generated code.
+
+```go
+import "github.com/gsoultan/caduceus/qdrant"
+
+client, err := qdrant.Connect(ctx, "qdrant://127.0.0.1:6334?api_key=secret")
+if err != nil {
+	return err
+}
+defer client.Close()
+
+err = client.CreateCollection(ctx, qdrant.CollectionConfig{
+	Name:    "docs",
+	Vectors: &qdrant.VectorParams{Size: 384, Distance: qdrant.Cosine},
+})
+err = client.Upsert(ctx, "docs", []qdrant.Point{
+	{ID: qdrant.NumID(1), Vector: embedding, Payload: map[string]any{"lang": "en"}},
+}, true)
+hits, err := client.Search(ctx, "docs", qdrant.Search{
+	Vector: query, Limit: 5, WithPayload: true,
+	Filter: &qdrant.Filter{Must: []qdrant.Condition{qdrant.Match("lang", "en")}},
+})
+```
+
+| | |
+| :--- | :--- |
+| **Connect** | `qdrant://host:6334` (the gRPC port), `qdrants://` for TLS; `api_key` (or as the user part), `tls=true` or `insecure`, `timeout`. A context's deadline is sent as `grpc-timeout` |
+| **Collections** | `CreateCollection` with one vector, named vectors and sparse vectors, any distance, shards and replicas; `DeleteCollection`, `CollectionExists`, `ListCollections`, `Collection` (status and counts); `CreateFieldIndex` for keyword, integer, float, geo, text, bool, datetime and UUID payload indexes |
+| **Points** | numeric and UUID ids; dense, named and sparse vectors; payloads of any JSON-like Go value, read back as `int64`, `float64`, `string`, `bool`, `[]any` and `map[string]any`. `Upsert`, `Get`, `Delete`, `DeleteWhere`, `SetPayload`, `Scroll` by page, `Count` |
+| **Search** | `Search` near a vector, by name for named vectors, with a filter, a score threshold, offset, HNSW `ef` or exact search, payloads and vectors |
+| **Filters** | `Must`, `Should`, `MustNot` of `Match` (keyword, integer, bool), `MatchAny`, `MatchExcept`, `MatchText`, `Range`, `HasID`, `IsEmpty`, `IsNull`, `Nested` and `Sub` |
+| **Errors** | `*qdrant.Error` with the gRPC status code and message; `IsNotFound`. A response past 64 MiB is refused. The API key never appears in an error |
+
+CI tests against Qdrant 1.13 and the latest release.
+
 ## Packages
 
 | Package | Contents |
@@ -922,6 +964,7 @@ speak, so 19c and 21c should work as well.
 | `caduceus/cockroach` | CockroachDB changefeeds as a `cdc.Source`: `ChangefeedSource`, `ChangefeedOptions` |
 | `caduceus/oracle` | Oracle Database: `Conn`, `Rows`, `Row`, `Tx`, `Config` and `ParseConfig`, `Number`, `Out`, `LogMinerSource`, TNS, TTC and the O5LOGON login |
 | `caduceus/oracle/stdlib` | the `database/sql` driver for Oracle, registered as `caduceus-oracle` |
+| `caduceus/qdrant` | Qdrant: `Client`, `Config` and `ParseConfig`, collections, `Point`, `Search`, `Filter` and its conditions, `Error`, over gRPC |
 | `caduceus/cdc` | the change data capture interface every database's source implements: `Source`, `Change`, `Position`, `Acker` |
 | `caduceus/gss` | Kerberos login, `wire.Config.NewGSS = gss.New`, and GSSAPI encryption with `gssencmode`; a module of its own, on gokrb5, so that only a program that asks for Kerberos downloads it |
 
@@ -937,6 +980,7 @@ MONGO_URL='mongodb://root:…@127.0.0.1:27017/' go test -race ./mongo/...  # Mon
 CASSANDRA_URL='cassandra://cassandra:…@127.0.0.1:9042' CASSANDRA_CDC_DIR=/var/lib/cassandra/cdc_raw go test -race ./cassandra/...  # Cassandra or ScyllaDB
 COCKROACH_URL='postgres://root@127.0.0.1:26257/defaultdb?sslmode=disable' go test -race ./cockroach/...  # CockroachDB
 ORACLE_URL='oracle://app:…@127.0.0.1:1521/FREEPDB1' ORACLE_LOGMINER_URL='oracle://system:…@127.0.0.1:1521/FREEPDB1' go test -race ./oracle/...  # Oracle
+QDRANT_URL='qdrant://127.0.0.1:6334?api_key=…' go test -race ./qdrant/...  # Qdrant
 ```
 
 Two more variables add tests that need more than one server. `POOLER_URL`

@@ -95,6 +95,9 @@ jobs:
           - ./oracle FuzzParseRedo
           - ./oracle FuzzNumber
           - ./oracle FuzzReadReply
+          - ./qdrant FuzzDecodePoint
+          - ./qdrant FuzzParseConfig
+          - ./internal/protowire FuzzEach
     steps:
       - uses: actions/checkout@v5
       - uses: actions/setup-go@v6
@@ -366,3 +369,23 @@ jobs:
           for i in $(seq 1 30); do docker exec mongo mongosh --quiet --eval 'db.hello().isWritablePrimary' | grep -q true && break; sleep 1; done
           docker exec mongo mongosh --quiet --eval 'db.getSiblingDB("admin").createUser({user:"root",pwd:"s3cr\u00e9t",roles:["root"]})'
       - run: go test -race -count=1 ./mongo/...
+
+  live-qdrant:
+    name: Against Qdrant ${{ matrix.version }}
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        version: ['v1.13.0', 'latest']
+    env:
+      QDRANT_URL: qdrant://127.0.0.1:6334?api_key=caduceus-key
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-go@v6
+        with:
+          go-version: ${{ env.GO_VERSION }}
+      - name: Start Qdrant
+        run: |
+          docker run -d --name qdrant -p 6333:6333 -p 6334:6334 -e QDRANT__SERVICE__API_KEY=caduceus-key qdrant/qdrant:${{ matrix.version }}
+          for i in $(seq 1 60); do curl -sf http://127.0.0.1:6333/readyz >/dev/null && break; sleep 1; done
+      - run: go test -race -count=1 ./qdrant/... ./internal/grpcx/... ./internal/protowire/...
