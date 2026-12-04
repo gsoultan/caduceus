@@ -11,7 +11,8 @@ Package `caduceus/mongo` is one for MongoDB, change streams included; see
 [MongoDB](#mongodb). Package `caduceus/cassandra` is one for Apache Cassandra
 and ScyllaDB; see [Cassandra and ScyllaDB](#cassandra-and-scylladb). Package
 `caduceus/oracle` is one for Oracle Database,
-LogMiner change data capture included; see [Oracle](#oracle). Package
+LogMiner change data capture included; see [Oracle](#oracle). Package `caduceus/redis` is a client for
+Redis and Redis Stack vector search; see [Redis](#redis). Package
 `caduceus/cdc` is the change data capture interface they share.
 
 ```go
@@ -900,6 +901,45 @@ err = conn.QueryRow(ctx, "SELECT name FROM users WHERE id = :1", 42).Scan(&name)
 CI tests against Oracle 23ai Free. The protocol is the one 12.2 and later
 speak, so 19c and 21c should work as well.
 
+## Redis
+
+Package `caduceus/redis` is a client for Redis and Redis Stack over RESP3, or
+RESP2 for servers before Redis 6, standard library only, in the same module:
+commands of every kind, a connection pool, and Redis Stack's vector search.
+
+```go
+import "github.com/gsoultan/caduceus/redis"
+
+client, err := redis.Open(ctx, "redis://default:secret@localhost:6379/0")
+if err != nil {
+	return err
+}
+defer client.Close()
+
+err = client.CreateIndex(ctx, redis.IndexDef{
+	Name: "docs", Prefixes: []string{"doc:"},
+	Schema: []redis.SchemaField{
+		{Name: "title", Type: "TEXT"},
+		{Name: "embedding", Type: "VECTOR", Vector: &redis.VectorField{Dim: 384, Distance: "COSINE"}},
+	},
+})
+_, err = client.HSet(ctx, "doc:1", "title", "Go", "embedding", redis.VectorBytes(embedding))
+hits, err := client.KNN(ctx, redis.KNN{
+	Index: "docs", Field: "embedding", Vector: query, K: 5, Return: []string{"title"},
+})
+```
+
+| | |
+| :--- | :--- |
+| **Connect** | `redis://user:password@host:6379/db`, `rediss://` for TLS, `unix:///path.sock`; `protocol` (3 by default, 2), `client_name`, `connect_timeout`, `tls=insecure`, and the `pool_*` options. `HELLO 3` logs in, falling back to `AUTH` on servers without it |
+| **Commands** | `Do` any command and `Pipeline` many in one round trip; every RESP3 type: maps, sets, doubles (with infinities and NaN), booleans, big numbers, verbatim strings, attributes; push messages are set aside. Helpers `Get`, `Set`, `Del`, `Exists`, `Expire`, `HSet`, `HGetAll`, and `String`, `Int`, `StringMap` to read replies. `WithConn` for `MULTI` and `WATCH` |
+| **Vector search** | `CreateIndex` on hashes or JSON with TEXT, TAG, NUMERIC, GEO and HNSW or FLAT VECTOR fields; `KNN` with a prefilter and `EF_RUNTIME`; `Search` with return fields, sorting, paging and parameters, in RESP2's or RESP3's reply form; `DropIndex`, `Indexes`; `VectorBytes` and `BytesVector` |
+| **Contexts** | A deadline or cancellation interrupts the socket; the connection, which may be mid-reply, is closed and the pool opens another |
+| **Errors** | `*redis.Error` with its kind (`ERR`, `WRONGTYPE`, `WRONGPASS`) and message, in place in a pipeline's replies; `ErrNil`. Replies are bounded: bulk strings at 512 MiB, 16 Mi elements and 64 levels (fuzzed). The password never appears in an error |
+
+CI tests against Redis Stack 7.4, Redis 7.4 and Redis 5, which speaks only
+RESP2.
+
 ## Packages
 
 | Package | Contents |
@@ -922,6 +962,7 @@ speak, so 19c and 21c should work as well.
 | `caduceus/cockroach` | CockroachDB changefeeds as a `cdc.Source`: `ChangefeedSource`, `ChangefeedOptions` |
 | `caduceus/oracle` | Oracle Database: `Conn`, `Rows`, `Row`, `Tx`, `Config` and `ParseConfig`, `Number`, `Out`, `LogMinerSource`, TNS, TTC and the O5LOGON login |
 | `caduceus/oracle/stdlib` | the `database/sql` driver for Oracle, registered as `caduceus-oracle` |
+| `caduceus/redis` | Redis and Redis Stack: `Client`, `Conn`, `Config` and `ParseConfig`, `Do`, `Pipeline`, RESP3 replies, `IndexDef`, `KNN`, `Search`, `Error` |
 | `caduceus/cdc` | the change data capture interface every database's source implements: `Source`, `Change`, `Position`, `Acker` |
 | `caduceus/gss` | Kerberos login, `wire.Config.NewGSS = gss.New`, and GSSAPI encryption with `gssencmode`; a module of its own, on gokrb5, so that only a program that asks for Kerberos downloads it |
 
@@ -937,6 +978,7 @@ MONGO_URL='mongodb://root:…@127.0.0.1:27017/' go test -race ./mongo/...  # Mon
 CASSANDRA_URL='cassandra://cassandra:…@127.0.0.1:9042' CASSANDRA_CDC_DIR=/var/lib/cassandra/cdc_raw go test -race ./cassandra/...  # Cassandra or ScyllaDB
 COCKROACH_URL='postgres://root@127.0.0.1:26257/defaultdb?sslmode=disable' go test -race ./cockroach/...  # CockroachDB
 ORACLE_URL='oracle://app:…@127.0.0.1:1521/FREEPDB1' ORACLE_LOGMINER_URL='oracle://system:…@127.0.0.1:1521/FREEPDB1' go test -race ./oracle/...  # Oracle
+REDIS_URL='redis://:pass@127.0.0.1:6379' go test -race ./redis/...  # Redis
 ```
 
 Two more variables add tests that need more than one server. `POOLER_URL`
