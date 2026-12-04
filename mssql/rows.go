@@ -162,7 +162,7 @@ func (r *Rows) parse(nbc bool) error {
 func (r *Rows) end() {
 	r.done = true
 	r.affected = r.c.affected
-	r.err = joinErrors(r.c.errs)
+	r.err = r.c.replyErr()
 	r.leave()
 	r.finish()
 }
