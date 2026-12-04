@@ -849,21 +849,73 @@ CI tests against Cassandra 4.1 and 5.0 and ScyllaDB 6.2.
 
 ## CockroachDB
 
-CockroachDB speaks PostgreSQL's protocol, so `caduceus` itself is its driver.
-Package `caduceus/cockroach` adds its change data capture:
-`NewChangefeedSource` runs a sinkless changefeed (`EXPERIMENTAL CHANGEFEED
-FOR`) on a connection of its own and reads it as a `cdc.Source`. It asks for
-before images, commit timestamps and resolved timestamps, holds changes
-until a resolved timestamp covers them, and hands them on in commit order:
-inserts, updates with `Before` and `After`, deletes with `Before`, the key
-from the primary key, and the changes of one transaction under one `TxID`.
-Each resolved timestamp is the `Position` of the last change it covers, so a
-source resumed from it reads each change once. Values keep their JSON
-form, with numbers as `json.Number` so that a `DECIMAL` or an `INT8` keeps
-its digits. `InitialScan` emits the tables' rows first; `Cursor` starts at a
-past time. A broken feed is started again from the last resolved timestamp.
-Rangefeeds must be on (`kv.rangefeed.enabled`). CI tests against
-CockroachDB 24.3 and 25.2.
+CockroachDB speaks PostgreSQL's protocol, so `caduceus` itself is its driver:
+queries, every CockroachDB type that PostgreSQL has (and `ENUM`s, `INET`,
+arrays, `JSONB`, `INTERVAL`), `COPY FROM`, batches, pipelines, prepared
+statements, savepoints, the pool and `database/sql` are tested live against
+it. Package `caduceus/cockroach` adds what CockroachDB has of its own.
+
+```go
+import "github.com/gsoultan/caduceus/cockroach"
+
+pool, err := cockroach.NewPool(ctx, "postgres://app@crdb:26257/bank?sslmode=verify-full")
+if err != nil {
+	return err
+}
+defer pool.Close()
+
+// Run again, inside the same transaction, on every retryable error.
+err = cockroach.ExecuteTx(ctx, pool, caduceus.TxOptions{}, func(tx *caduceus.Tx) error {
+	var balance int64
+	if err := tx.QueryRow(ctx, "SELECT balance FROM accounts WHERE id = $1", from).Scan(&balance); err != nil {
+		return err
+	}
+	if balance < amount {
+		return errInsufficientFunds // returned as it is, once
+	}
+	_, err := tx.Exec(ctx, "UPDATE accounts SET balance = balance + $1 WHERE id = $2", -amount, from)
+	return err
+})
+```
+
+- **Connections.** `Connect`, `NewPool`, `ParseConfig`, `ParsePoolConfig`
+  and `OpenDB` (on this module's `database/sql` driver) ask for protocol 3.0
+  at once. CockroachDB does not speak 3.2, which a connection asks for first
+  by default, so a plain `caduceus.Connect` works but dials every connection
+  twice. Several hosts, `load_balance_hosts=random`, `sslmode=verify-full`
+  and `options=--cluster=name` all work as in `caduceus`.
+- **Transaction retries.** `ExecuteTx` (on a `Conn` or a `Pool`) and
+  `ExecuteSQLTx` (on any `*sql.DB`) run the function inside the savepoint
+  `cockroach_restart`, roll back to it and run the function again on SQLSTATE
+  40001, and commit with `RELEASE SAVEPOINT`. A retry keeps the priority the
+  transaction gained, and after the first one each waits a little, with
+  jitter, so transactions that keep meeting spread out. A `Retrier` sets
+  `MaxRetries` (50 by default); past it the last error comes back in a
+  `*RetryLimitError`. A commit whose outcome is unknown, SQLSTATE 40003 or a
+  connection lost while it waits, is an `*AmbiguousCommitError`.
+  `IsRetryable` tells a retryable error.
+- **Reads of the past.** `ReadAsOf` and `ReadSQLAsOf` run a read-only
+  transaction `AS OF SYSTEM TIME` `At(t)`, `Ago(d)` or `FollowerRead()`, the
+  last served by the nearest replica. `MaxStaleness(d).Clause()` is a bounded
+  staleness read for one statement.
+- **Change data capture.** `NewChangefeedSource` runs a sinkless changefeed
+  (`CREATE CHANGEFEED FOR` with no `INTO`) on a connection of its own and
+  reads it as a `cdc.Source`. It asks for before images, commit timestamps
+  and resolved timestamps, holds changes until a resolved timestamp covers
+  them, and hands them on in commit order: inserts, updates with `Before` and
+  `After`, deletes with `Before`, the key from the primary key, and the
+  changes of one transaction under one `TxID`. Each resolved timestamp is the
+  `Position` of the last change it covers, so a source resumed from it reads
+  each change once. Tables of several column families are watched too, their
+  families put back together into one change per row. Values keep their JSON
+  form, with numbers as `json.Number` so that a `DECIMAL` or an `INT8` keeps
+  its digits. `InitialScan` emits the tables' rows first; `Cursor` starts at a
+  past time. A broken feed is started again from the last resolved
+  timestamp. Rangefeeds must be on (`kv.rangefeed.enabled`).
+
+What CockroachDB does not have, `caduceus` cannot give it: `LISTEN`/`NOTIFY`,
+large objects, range types, geometric types, `COPY TO` in binary, and
+`DEFERRABLE` transactions. CI tests against CockroachDB 24.3 and 25.2.
 
 ## Oracle
 
@@ -919,7 +971,7 @@ speak, so 19c and 21c should work as well.
 | `caduceus/mongo` | MongoDB: `Client`, `Database`, `Collection`, `Cursor`, `Session`, `ChangeStream`, `Config` and `ParseConfig`, `CommandTracer`, OP_MSG, its logins, topology and server selection |
 | `caduceus/mongo/bson` | BSON: `Marshal`, `Unmarshal`, `D`, `M`, `A`, `Raw`, `ObjectID`, `Decimal128` and the other BSON types, Extended JSON |
 | `caduceus/cassandra` | Apache Cassandra and ScyllaDB: `Session`, `Iter`, `Row`, `Batch`, `Config` and `ParseConfig`, `UUID`, `Decimal`, `Duration`, `CommitLogSource`, `ScyllaCDCSource`, the native protocol, version 4 |
-| `caduceus/cockroach` | CockroachDB changefeeds as a `cdc.Source`: `ChangefeedSource`, `ChangefeedOptions` |
+| `caduceus/cockroach` | CockroachDB: `Connect`, `NewPool` and `OpenDB` without the 3.2 handshake, transaction retries (`ExecuteTx`, `ExecuteSQLTx`, `Retrier`), reads `AS OF SYSTEM TIME` (`ReadAsOf`), changefeeds as a `cdc.Source` (`ChangefeedSource`) |
 | `caduceus/oracle` | Oracle Database: `Conn`, `Rows`, `Row`, `Tx`, `Config` and `ParseConfig`, `Number`, `Out`, `LogMinerSource`, TNS, TTC and the O5LOGON login |
 | `caduceus/oracle/stdlib` | the `database/sql` driver for Oracle, registered as `caduceus-oracle` |
 | `caduceus/cdc` | the change data capture interface every database's source implements: `Source`, `Change`, `Position`, `Acker` |
