@@ -591,6 +591,7 @@ err = conn.QueryRow(ctx, "SELECT name FROM users WHERE id = ?", 42).Scan(&name)
 | **database/sql** | `sql.Open("caduceus-mysql", dsn)` or `sql.OpenDB(stdlib.NewConnector(config))`. From Go 1.27 the driver implements `driver.RowsColumnScanner`, so database/sql hands each destination to the driver, which decodes into it directly instead of boxing every value into a `driver.Value`: a row of an int, a string, a time and a float costs one allocation, the string, where it costs nearly five through go-sql-driver. `sql.Conn.Raw` gives the `*mysql.Conn` |
 | **Errors** | `*mysql.Error` with the error code and SQLSTATE, and constants for the codes callers branch on, such as `ErrCodeDuplicateEntry` and `ErrCodeDeadlock`; classify by code, never by message |
 | **Bounded** | a packet is held to `maxAllowedPacket` (64 MiB) and a result to 65,535 columns, so a hostile server cannot make the driver allocate without limit; every parser of what comes off the network is fuzzed |
+| **Binary log (CDC)** | `Conn.StartBinlogDump` makes the connection a replica: `COM_REGISTER_SLAVE`, then `COM_BINLOG_DUMP` from a file and position or `COM_BINLOG_DUMP_GTID` from a MySQL GTID set (MariaDB's GTID position through `@slave_connect_state`), with heartbeats and a non-blocking mode that ends at the last event. `Conn.ReadBinlogEvent` returns each event. Package `caduceus/mysql/binlog` decodes them with no connection of its own, as package `replication` does for PostgreSQL: a `Decoder` verifies and strips CRC32 checksums, follows rotations, and returns typed events (format description, rotate, query, XID, table map, rows, MySQL and MariaDB GTIDs, heartbeats, rows queries). Rows events of both versions become `Before` and `After` images, a Go value per column: every integer signed or unsigned, floats, `DECIMAL` exact as text, every temporal type in the server's text form with its fraction, strings and bytes told apart by collation, `ENUM` and `SET` by label, `BIT`, `GEOMETRY`, and MySQL's binary `JSON` turned back into JSON text. With `binlog_row_metadata=FULL` a `Table` names its columns and primary key. `Decoder.Position` and `Decoder.GTIDSet` move only when a transaction ends, so either resumes a new stream without replaying or skipping half of one. Compressed transactions, partial JSON updates and MariaDB's compressed events are refused with `ErrUnsupported` rather than misread. `mysql.ConnectCDC` reads the same stream as a `cdc.Source`: inserts, updates, deletes, `TRUNCATE` and DDL as `cdc.Change`s with values by column name and the primary key, names and keys read from `information_schema` when the log does not carry them, and on the last change of each transaction a `Position`, a file and offset or a GTID set, that resumes after it |
 
 Not yet: `LOAD DATA LOCAL INFILE` (refused, and not offered to the server),
 compression, server-side cursors, and the `client_ed25519`, PAM and GSSAPI
@@ -892,6 +893,7 @@ speak, so 19c and 21c should work as well.
 | `caduceus/stdlib` | the `database/sql` driver, registered as `caduceus` |
 | `caduceus/mysql` | MySQL and MariaDB: `Conn`, `Pool`, `Rows`, `Row`, `Tx`, `Config` and `ParseConfig`, `CollectRows` and the `RowTo…` functions, `QueryTracer`, the client/server protocol, its logins, and both result protocols |
 | `caduceus/mysql/stdlib` | the `database/sql` driver for MySQL and MariaDB, registered as `caduceus-mysql` |
+| `caduceus/mysql/binlog` | binary log decoding for change data capture: events, row images, GTID sets, positions |
 | `caduceus/mssql` | SQL Server and Azure SQL: `Conn`, `Pool`, `Rows`, `Row`, `Tx`, `Config` and `ParseConfig`, `CollectRows` and the `RowTo…` functions, `QueryTracer`, TDS 7.4, its TLS and login, and every data type |
 | `caduceus/mssql/stdlib` | the `database/sql` driver for SQL Server, registered as `caduceus-sqlserver` |
 | `caduceus/clickhouse` | ClickHouse: `Conn`, `Pool`, `Rows`, `Row`, `Batch`, `Config` and `ParseConfig`, `CollectRows` and the `RowTo…` functions, `QueryTracer`, the native protocol and its column types |
@@ -909,7 +911,7 @@ speak, so 19c and 21c should work as well.
 ```bash
 go test -race ./...                                   # no database needed
 DATABASE_URL='postgres://…' go test -race ./...       # adds the live tests
-MYSQL_URL='mysql://root:…@127.0.0.1:3306/app' go test -race ./mysql/...  # MySQL or MariaDB
+MYSQL_URL='mysql://root:…@127.0.0.1:3306/app' go test -race ./mysql/...  # MySQL or MariaDB; the binlog tests need log_bin and binlog_format=ROW
 MSSQL_URL='sqlserver://sa:…@127.0.0.1:1433?TrustServerCertificate=true' go test -race ./mssql/...  # SQL Server
 CLICKHOUSE_URL='clickhouse://default:…@127.0.0.1:9000/default' go test -race ./clickhouse/...  # ClickHouse
 MONGO_URL='mongodb://root:…@127.0.0.1:27017/' go test -race ./mongo/...  # MongoDB; a replica set for transactions and change streams
