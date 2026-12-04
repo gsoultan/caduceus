@@ -189,6 +189,31 @@ func TestConnectFallsBackTo30WhenRefused32(t *testing.T) {
 	}
 }
 
+// CockroachDB tells protocols apart on one port by the startup packet, and
+// hands a 3.2 one to its HTTP/2 server, which answers with a SETTINGS frame:
+// that too is a refusal of 3.2.
+func TestConnectFallsBackTo30WhenAnsweredInAnotherProtocol(t *testing.T) {
+	settings := []byte("\x00\x00\x12\x04\x00\x00\x00\x00\x00\x00\x05\x00\x00@\x00")
+	server := newStartupServer(t, func(asked ProtocolVersion, _ int) []byte {
+		if asked != Protocol30 {
+			return settings
+		}
+		return loggedIn(4)
+	})
+	conn, err := Connect(t.Context(), server.config(t, ""))
+	if err != nil {
+		t.Fatalf("Connect = %v, want a connection speaking 3.0", err)
+	}
+	defer conn.Close(t.Context())
+	if conn.ProtocolVersion() != Protocol30 {
+		t.Fatalf("speaks %s, want 3.0", conn.ProtocolVersion())
+	}
+	// With 3.0 not allowed, the refusal is the error.
+	if _, err := Connect(t.Context(), server.config(t, "&min_protocol_version=3.2")); !errors.Is(err, ErrProtocolVersion) {
+		t.Fatalf("Connect = %v, want ErrProtocolVersion", err)
+	}
+}
+
 // The second ask is the last. Something that refuses 3.0 as well is not a
 // pooler that knows only 3.0, and its answer to 3.0 is the error: no third
 // dial, and no loop.

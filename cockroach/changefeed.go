@@ -120,7 +120,10 @@ func (src *ChangefeedSource) start(ctx context.Context) error {
 		}
 		src.keys[full] = cols
 	}
-	with := []string{"updated", "diff", "full_table_name", "resolved = '" + src.opts.Resolved.String() + "'"}
+	// min_checkpoint_frequency defaults to 30s, which would hold every
+	// change that long.
+	every := "'" + src.opts.Resolved.String() + "'"
+	with := []string{"updated", "diff", "full_table_name", "resolved = " + every, "min_checkpoint_frequency = " + every}
 	switch {
 	case !src.resumed.zero():
 		with = append(with, "cursor = '"+src.resumed.String()+"'")

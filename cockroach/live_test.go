@@ -52,8 +52,9 @@ func TestLiveChangefeed(t *testing.T) {
 		return c
 	}
 	key := map[string]any{"id": json.Number("1"), "k": "a"}
-	if c := next(); c.Op != cdc.Insert || !reflect.DeepEqual(c.Key, key) || c.After["note"] != "old" || c.Table.Table != "cf_items" || c.Table.Schema != "public" {
-		t.Fatalf("initial scan: %+v", c)
+	scanned := next()
+	if scanned.Op != cdc.Insert || !reflect.DeepEqual(scanned.Key, key) || scanned.After["note"] != "old" || scanned.Table.Table != "cf_items" || scanned.Table.Schema != "public" || scanned.Position == "" {
+		t.Fatalf("initial scan: %+v", scanned)
 	}
 	tx, err := conn.Begin(ctx)
 	if err != nil {
@@ -91,22 +92,17 @@ func TestLiveChangefeed(t *testing.T) {
 		t.Errorf("commit times %v %v", up.Committed, del.Committed)
 	}
 
-	// Resumed after the transaction, a new source reads only the delete.
-	pos := ins.Position
-	if pos == "" {
-		pos = up.Position
-	}
-	if pos == "" {
-		t.Fatal("the transaction's last change has no position")
-	}
-	again, err := NewChangefeedSource(ctx, url, ChangefeedOptions{Tables: []string{"public.cf_items"}, Resume: pos, Resolved: 200 * time.Millisecond})
+	// Resumed after the initial scan, a new source reads the rest again.
+	again, err := NewChangefeedSource(ctx, url, ChangefeedOptions{Tables: []string{"public.cf_items"}, Resume: scanned.Position, Resolved: 200 * time.Millisecond})
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer again.Close(ctx)
-	c, err := again.Next(ctx)
-	if err != nil || c.Op != cdc.Delete || c.TxID != del.TxID {
-		t.Fatalf("resumed: %+v %v", c, err)
+	for _, want := range []cdc.Change{up, ins, del} {
+		c, err := again.Next(ctx)
+		if err != nil || c.TxID != want.TxID {
+			t.Fatalf("resumed: %+v %v, want %+v", c, err, want)
+		}
 	}
 
 	// A Next whose context ends leaves the source usable.
