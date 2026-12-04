@@ -24,6 +24,7 @@ package sockio
 
 import (
 	"net"
+	"sync"
 	"syscall"
 )
 
@@ -48,6 +49,10 @@ type Conn struct {
 // rawCall is one direction's raw call: the bytes it moves, what it moved and
 // the error it ended with, and the callback RawConn runs it through.
 type rawCall struct {
+	// mu keeps two callers in the same direction from sharing the fields
+	// below: net.Conn lets several goroutines call Write at once, and the
+	// socket's own lock is taken only inside RawConn, after they are set.
+	mu    sync.Mutex
 	p     []byte
 	n     int
 	errno syscall.Errno

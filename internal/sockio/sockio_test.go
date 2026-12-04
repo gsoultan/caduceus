@@ -308,3 +308,54 @@ func BenchmarkRoundTrip(b *testing.B) {
 		})
 	}
 }
+
+// Writers on several goroutines at once, as net.Conn allows, each get their
+// message through whole: messages never interleave or get lost.
+func TestConcurrentWriters(t *testing.T) {
+	networks(t, func(t *testing.T, network string) {
+		client, server := pair(t, network)
+		const writers, each, size = 8, 200, 100
+		var wg sync.WaitGroup
+		for w := range writers {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				msg := bytes.Repeat([]byte{byte('a' + w)}, size)
+				for range each {
+					if _, err := client.Write(msg); err != nil {
+						t.Error(err)
+						return
+					}
+				}
+			}()
+		}
+		got := make([]byte, writers*each*size)
+		// Writers that share state can lose bytes and leave the reader
+		// waiting: fail rather than hang.
+		_ = server.SetReadDeadline(time.Now().Add(10 * time.Second))
+		done := make(chan error, 1)
+		go func() {
+			_, err := io.ReadFull(server, got)
+			done <- err
+		}()
+		if err := <-done; err != nil {
+			_ = client.Close()
+			wg.Wait()
+			t.Fatal(err)
+		}
+		wg.Wait()
+		counts := map[byte]int{}
+		for i := 0; i < len(got); i += size {
+			msg := got[i : i+size]
+			if !bytes.Equal(msg, bytes.Repeat(msg[:1], size)) {
+				t.Fatalf("message at %d interleaved: %q", i, msg)
+			}
+			counts[msg[0]]++
+		}
+		for w := range writers {
+			if counts[byte('a'+w)] != each {
+				t.Fatalf("writer %d: %d messages, want %d", w, counts[byte('a'+w)], each)
+			}
+		}
+	})
+}
