@@ -95,6 +95,8 @@ jobs:
           - ./oracle FuzzParseRedo
           - ./oracle FuzzNumber
           - ./oracle FuzzReadReply
+          - ./weaviate FuzzQueryQuoting
+          - ./weaviate FuzzParseConfig
     steps:
       - uses: actions/checkout@v5
       - uses: actions/setup-go@v6
@@ -366,3 +368,27 @@ jobs:
           for i in $(seq 1 30); do docker exec mongo mongosh --quiet --eval 'db.hello().isWritablePrimary' | grep -q true && break; sleep 1; done
           docker exec mongo mongosh --quiet --eval 'db.getSiblingDB("admin").createUser({user:"root",pwd:"s3cr\u00e9t",roles:["root"]})'
       - run: go test -race -count=1 ./mongo/...
+
+  live-weaviate:
+    name: Against Weaviate ${{ matrix.version }}
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        version: ['1.28.4', 'latest']
+    env:
+      WEAVIATE_URL: weaviate://caduceus-key@127.0.0.1:8080
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-go@v6
+        with:
+          go-version: ${{ env.GO_VERSION }}
+      - name: Start Weaviate
+        run: |
+          docker run -d --name weaviate -p 8080:8080 \
+            -e AUTHENTICATION_APIKEY_ENABLED=true -e AUTHENTICATION_APIKEY_ALLOWED_KEYS=caduceus-key \
+            -e AUTHENTICATION_APIKEY_USERS=admin -e AUTHORIZATION_ADMINLIST_ENABLED=true -e AUTHORIZATION_ADMINLIST_USERS=admin \
+            -e PERSISTENCE_DATA_PATH=/var/lib/weaviate -e DEFAULT_VECTORIZER_MODULE=none -e CLUSTER_HOSTNAME=node1 \
+            cr.weaviate.io/semitechnologies/weaviate:${{ matrix.version }}
+          for i in $(seq 1 60); do curl -sf http://127.0.0.1:8080/v1/.well-known/ready && break; sleep 1; done
+      - run: go test -race -count=1 ./weaviate/...
