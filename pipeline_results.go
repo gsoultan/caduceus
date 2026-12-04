@@ -59,6 +59,10 @@ type PipelineResults struct {
 	// where its ReadyForQuery comes.
 	grouped bool
 	ends    []int
+	// endsBuf backs ends while no more than two windows are unread, as is
+	// usual, and one the stmts of a pipeline that runs one statement.
+	endsBuf [2]int
+	one     [1]*statement
 	// skipUntil is the end of a window the server stopped running after
 	// skipErr: the statements before it have no replies.
 	skipUntil int
@@ -83,6 +87,10 @@ type PipelineResults struct {
 	failure error
 	settled bool
 	closed  bool
+	// scratch is the cursor of a result no caller is given, Exec's and
+	// close's, and rows the Rows QueryRow hands out, as in BatchResults.
+	scratch Rows
+	rows    []Row
 	// traced is the context of the pipeline's trace, until its tracer is
 	// told the pipeline has ended.
 	traced context.Context
@@ -120,10 +128,12 @@ func (s *Conn) pipeline(ctx context.Context, queries []Query) (*PipelineResults,
 	if err := s.begin(ctx); err != nil {
 		return nil, err
 	}
-	stmts, err := s.prepareBatch(queries)
+	p := &PipelineResults{session: s, queries: queries}
+	stmts, err := s.prepareBatch(queries, p.one[:0])
 	if err != nil {
 		return nil, s.finish(err)
 	}
+	p.stmts = stmts
 	// A transaction's BEGIN went with the describe, if there was one. One
 	// still waiting goes alone and is answered first: only the first window
 	// could carry it, and the windows behind it are sent before that window
@@ -132,7 +142,6 @@ func (s *Conn) pipeline(ctx context.Context, queries []Query) (*PipelineResults,
 	if err := s.flushBegin(); err != nil {
 		return nil, s.finish(err)
 	}
-	p := &PipelineResults{session: s, queries: queries, stmts: stmts}
 	p.grouped = s.conn.TxStatus() != wire.TxIdle
 	if err := p.sendWindow(); err != nil {
 		return nil, s.finish(err)
@@ -153,6 +162,9 @@ func (p *PipelineResults) sendWindow() error {
 	}
 	if p.grouped {
 		buf = wire.AppendSync(buf)
+		if len(p.ends) == 0 {
+			p.ends = p.endsBuf[:0]
+		}
 		p.ends = append(p.ends, p.sent)
 	}
 	return p.session.conn.Send(buf)
@@ -293,7 +305,7 @@ func (p *PipelineResults) remember(err error) error {
 // Exec reads the next statement's result, discarding any rows, and returns
 // its command tag.
 func (p *PipelineResults) Exec() (CommandTag, error) {
-	rows := new(Rows)
+	rows := &p.scratch
 	if err := p.statementInto(rows); err != nil {
 		return "", err
 	}
@@ -313,7 +325,7 @@ func (p *PipelineResults) Query() (*Rows, error) {
 
 // QueryRow returns the next statement's result as a single row.
 func (p *PipelineResults) QueryRow() *Row {
-	row := new(Row)
+	row := nextRow(&p.rows, len(p.queries)-p.next)
 	row.err = p.statementInto(&row.rows)
 	return row
 }
@@ -336,9 +348,9 @@ func (p *PipelineResults) close() error {
 		return p.failure
 	}
 	p.closed = true
-	var rows Rows
+	rows := &p.scratch
 	for !p.settled && p.next < len(p.queries) {
-		if p.statementInto(&rows) != nil {
+		if p.statementInto(rows) != nil {
 			break
 		}
 	}

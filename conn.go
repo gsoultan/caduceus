@@ -59,6 +59,14 @@ type Conn struct {
 	// lastTag is the previous command tag, reused when the next one has the
 	// same text, as it does for every run of the same statement.
 	lastTag string
+
+	// copyTable and copyColumns are the target of the last CopyFrom, and
+	// copySelect and copyTarget the SQL rendered for it, reused by the next
+	// one into the same columns. copyTypes holds the column types of the
+	// copy in progress.
+	copyTable, copyColumns []string
+	copySelect, copyTarget string
+	copyTypes              []uint32
 }
 
 // begin opens an exchange guarded by ctx.
@@ -519,6 +527,8 @@ func (s *Conn) tag(body []byte) string {
 		return "COMMIT"
 	case "ROLLBACK":
 		return "ROLLBACK"
+	case "BEGIN":
+		return "BEGIN"
 	}
 	if string(body) != s.lastTag {
 		s.lastTag = string(body)

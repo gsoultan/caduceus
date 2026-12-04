@@ -84,12 +84,16 @@ func (c *copyStream) send(buf []byte) error {
 // begin appends the COPY command for the current format and starts the first
 // CopyData message behind it.
 func (c *copyStream) begin() {
-	sql := "COPY " + c.target + " FROM STDIN"
+	// The query is written into the buffer in parts, which spares joining
+	// them into a string first.
+	buf, mark := wire.StartMessage(c.buf, 'Q')
+	buf = append(append(append(buf, "COPY "...), c.target...), " FROM STDIN"...)
 	if c.binary {
-		sql += " (FORMAT binary)"
+		buf = append(buf, " (FORMAT binary)"...)
 	}
+	buf = wire.FinishMessage(append(buf, 0), mark)
 	c.statements, c.unsent = c.statements+1, c.unsent+1
-	c.buf, c.mark = wire.StartMessage(wire.AppendQuery(c.buf, sql), 'd')
+	c.buf, c.mark = wire.StartMessage(buf, 'd')
 	if c.binary {
 		c.buf = append(c.buf, copySignature...)
 	}

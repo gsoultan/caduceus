@@ -30,10 +30,12 @@ func (s *Conn) batch(ctx context.Context, queries []Query) (*BatchResults, error
 	if err := s.begin(ctx); err != nil {
 		return nil, err
 	}
-	stmts, err := s.prepareBatch(queries)
+	results := &BatchResults{session: s, count: len(queries)}
+	stmts, err := s.prepareBatch(queries, results.one[:0])
 	if err != nil {
 		return nil, s.finish(err)
 	}
+	results.stmts = stmts
 	// A transaction's BEGIN still waiting, because every statement was known
 	// already, goes in front of the batch: one Sync ends them both, so a BEGIN
 	// the server refuses takes the whole batch with it.
@@ -42,7 +44,6 @@ func (s *Conn) batch(ctx context.Context, queries []Query) (*BatchResults, error
 		return nil, s.finish(err)
 	}
 	s.began()
-	results := &BatchResults{session: s, stmts: stmts, count: len(queries)}
 	if len(windows) == 0 {
 		err = s.conn.Send(buf)
 	} else {
@@ -123,19 +124,32 @@ func flushBefore(buf []byte, mark int) []byte {
 // prepareBatch finds a statement for every query, by the name of one the
 // caller prepared or by its text, asking the server about those the cache does
 // not know, which also parses there the ones that are kept there.
-func (s *Conn) prepareBatch(queries []Query) ([]*statement, error) {
+//
+// The list goes into dst when it fits, so a batch whose queries share their
+// text, the usual kind, needs no slice of its own.
+func (s *Conn) prepareBatch(queries []Query, dst []*statement) ([]*statement, error) {
 	if sameSQL(queries) {
 		queries = queries[:1]
 	}
-	stmts := make([]*statement, len(queries))
+	var stmts []*statement
+	if cap(dst) >= len(queries) {
+		stmts = dst[:len(queries)]
+	} else {
+		stmts = make([]*statement, len(queries))
+	}
 	var missing []*statement
-	bySQL := map[string]*statement{}
+	// bySQL is made only once a query is missing from the cache: a batch of
+	// statements the connection knows allocates no map.
+	var bySQL map[string]*statement
 	for i, query := range queries {
 		stmts[i] = s.known(query.SQL)
 		if stmts[i] == nil {
 			stmts[i] = bySQL[query.SQL]
 		}
 		if stmts[i] == nil {
+			if bySQL == nil {
+				bySQL = map[string]*statement{}
+			}
 			stmt := &statement{name: s.nextName(), sql: query.SQL}
 			bySQL[query.SQL] = stmt
 			missing = append(missing, stmt)

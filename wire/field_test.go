@@ -74,3 +74,38 @@ func TestSameRowDescription(t *testing.T) {
 		t.Errorf("SameRowDescription allocated %v times a run, want none", allocated)
 	}
 }
+
+func TestAppendRowTypes(t *testing.T) {
+	body := []byte{0, 2}
+	for _, f := range []struct {
+		name string
+		oid  uint32
+	}{{"id", 20}, {"note", 25}} {
+		body = append(body, f.name...)
+		body = append(body, 0, 0, 0, 0, 1, 0, 1)
+		body = append(body, byte(f.oid>>24), byte(f.oid>>16), byte(f.oid>>8), byte(f.oid))
+		body = append(body, 0, 8, 0xff, 0xff, 0xff, 0xff, 0, 0)
+	}
+	fields, err := ParseRowDescription(nil, body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dst := make([]uint32, 0, 4)
+	got, err := AppendRowTypes(dst, body)
+	if err != nil || len(got) != len(fields) {
+		t.Fatalf("AppendRowTypes = %v, %v", got, err)
+	}
+	for i := range fields {
+		if got[i] != fields[i].DataTypeOID {
+			t.Errorf("type %d = %d, want %d", i, got[i], fields[i].DataTypeOID)
+		}
+	}
+	if allocs := testing.AllocsPerRun(100, func() { _, _ = AppendRowTypes(dst[:0], body) }); allocs != 0 {
+		t.Errorf("%v allocations", allocs)
+	}
+	for cut := 0; cut < len(body); cut++ {
+		if _, err := AppendRowTypes(nil, body[:cut]); err == nil {
+			t.Errorf("truncated at %d: no error", cut)
+		}
+	}
+}

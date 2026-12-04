@@ -5,7 +5,6 @@ package mysql
 import (
 	"bytes"
 	"encoding/binary"
-	"net"
 )
 
 // send writes a command, and ahead of it in the same write whatever waits to
@@ -48,12 +47,24 @@ func (c *Conn) writeWithPrefix(buf []byte) error {
 	}
 	c.wbuf = buf[:0]
 	c.header(buf, len(buf)-4)
-	buffers := net.Buffers{prefix, buf}
-	if _, err := buffers.WriteTo(c.netConn); err != nil {
-		return c.fail(err)
+	if len(prefix)+len(buf) > joinedWrite {
+		if err := c.write(prefix); err != nil {
+			return err
+		}
+		return c.write(buf)
 	}
-	return nil
+	// One write for both, joined in the prefix's own buffer, which keeps its
+	// room for the next. net.Buffers would make it one writev only on a bare
+	// *net.TCPConn, and it allocates.
+	joined := append(prefix, buf...)
+	c.prefix = joined[:0]
+	return c.write(joined)
 }
+
+// joinedWrite is the most a prefix and its command are joined into one write
+// for. Beyond it the copy costs more than the second write saves, and the
+// prefix's buffer would keep the room.
+const joinedWrite = 64 << 10
 
 // readBegin reads the answer to a BEGIN, or to the SET TRANSACTION before
 // one, sent ahead of a command. A refused

@@ -5,6 +5,7 @@ package caduceus
 import (
 	"context"
 	"errors"
+	"slices"
 	"strings"
 
 	"github.com/gsoultan/caduceus/wire"
@@ -41,21 +42,16 @@ func (s *Conn) copyFrom(ctx context.Context, request copyRequest) (int64, error)
 }
 
 func (s *Conn) copyRows(request copyRequest) (int64, error) {
-	table := Identifier(request.Table).Sanitize()
-	columns := make([]string, len(request.Columns))
-	for i, column := range request.Columns {
-		columns[i] = QuoteIdentifier(column)
-	}
-	list := strings.Join(columns, ", ")
+	query, target := s.copyText(request.Table, request.Columns)
 
 	// A transaction begun and not yet sent is the caller's as much as one the
 	// server already knows of: its BEGIN goes with the describe.
 	own := s.txStatus() == wire.TxIdle
-	oids, err := s.describeColumns("SELECT "+list+" FROM "+table, own)
+	oids, err := s.describeColumns(query, own)
 	if err != nil {
 		return 0, err
 	}
-	stream := copyStream{session: s, target: table + " (" + list + ")", oids: oids, own: own}
+	stream := copyStream{session: s, target: target, oids: oids, own: own}
 	stream.open()
 	if err := sendRows(&stream, request.Rows); err != nil {
 		return 0, stream.abandon(err)
@@ -65,6 +61,24 @@ func (s *Conn) copyRows(request copyRequest) (int64, error) {
 		return 0, err
 	}
 	return stream.result()
+}
+
+// copyText returns the SELECT that describes a copy's columns and the target
+// its COPY names, rendered once for a table and columns and reused while the
+// copies that follow name the same ones, as a loader's do.
+func (s *Conn) copyText(table, columns []string) (query, target string) {
+	if s.copySelect != "" && slices.Equal(s.copyTable, table) && slices.Equal(s.copyColumns, columns) {
+		return s.copySelect, s.copyTarget
+	}
+	name := Identifier(table).Sanitize()
+	quoted := make([]string, len(columns))
+	for i, column := range columns {
+		quoted[i] = QuoteIdentifier(column)
+	}
+	list := strings.Join(quoted, ", ")
+	s.copyTable, s.copyColumns = slices.Clone(table), slices.Clone(columns)
+	s.copySelect, s.copyTarget = "SELECT "+list+" FROM "+name, name+" ("+list+")"
+	return s.copySelect, s.copyTarget
 }
 
 // describeColumns returns the types of a query's columns, first beginning a
@@ -90,9 +104,9 @@ func (s *Conn) describeColumns(sql string, own bool) ([]uint32, error) {
 			return nil, began
 		}
 	}
-	described, err := s.readDescription("", "")
+	oids, err := s.readColumnTypes()
 	if err == nil && began == nil {
-		return columnTypes(described), nil
+		return oids, nil
 	}
 	if err != nil && !isServerError(err) {
 		return nil, err
@@ -105,12 +119,36 @@ func (s *Conn) describeColumns(sql string, own bool) ([]uint32, error) {
 	return nil, errors.Join(began, err)
 }
 
-func columnTypes(described *statement) []uint32 {
-	oids := make([]uint32, len(described.fields))
-	for i, field := range described.fields {
-		oids[i] = field.DataTypeOID
+// readColumnTypes reads the replies to a Parse and Describe up to their
+// ReadyForQuery, as readDescription does, keeping only the column types. They
+// go into the connection's copyTypes, which the copy in progress uses and the
+// next one overwrites.
+func (s *Conn) readColumnTypes() ([]uint32, error) {
+	var failure error
+	oids := s.copyTypes[:0]
+	for {
+		kind, body, err := s.receive()
+		if err != nil {
+			return nil, err
+		}
+		switch kind {
+		case wire.MsgRowDescription:
+			oids, err = wire.AppendRowTypes(oids[:0], body)
+			s.copyTypes = oids
+		case wire.MsgErrorResponse:
+			if failure == nil {
+				failure = wire.ParseError(body)
+			}
+		case wire.MsgReadyForQuery:
+			if failure != nil {
+				return nil, failure
+			}
+			return oids, nil
+		}
+		if err != nil {
+			return nil, err
+		}
 	}
-	return oids
 }
 
 // rollbackOwn ends the transaction a COPY began for itself. It returns only a
