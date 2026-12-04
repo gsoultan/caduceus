@@ -13,6 +13,7 @@ import (
 	"io"
 	"os"
 	"sort"
+	"strconv"
 	"time"
 )
 
@@ -201,7 +202,8 @@ func (c *Conn) login(ctx context.Context, tlsConfig *tls.Config) error {
 			}
 		case MsgBackendKeyData:
 			if !c.cancelKey(body) {
-				return ErrProtocol
+				return violation("a BackendKeyData with a %d-byte cancel key under protocol %s, which allows %s",
+					len(body)-4, c.protocol, c.protocol.cancelKeySizes())
 			}
 		case MsgErrorResponse:
 			return startupError(asked, i, parseError(body))
@@ -214,10 +216,10 @@ func (c *Conn) login(ctx context.Context, tlsConfig *tls.Config) error {
 				return err
 			}
 		default:
-			return ErrProtocol
+			return violation("the server sent %s before ReadyForQuery, during login", messageName(kind))
 		}
 	}
-	return ErrProtocol
+	return violation("more than %d messages before ReadyForQuery", maxLoginMessages)
 }
 
 // startupError is the server's error answering the startup packet. As the
@@ -239,12 +241,13 @@ func startupError(asked ProtocolVersion, at int, failure *Error) error {
 // not recognise follow, and none are sent.
 func (c *Conn) negotiate(body []byte) error {
 	if len(body) < 8 {
-		return ErrProtocol
+		return violation("a NegotiateProtocolVersion of %d bytes", len(body))
 	}
 	offered := ProtocolVersion(3<<16 | be32(body)&0xffff)
 	switch {
 	case offered >= c.protocol:
-		return ErrProtocol
+		return violation("a NegotiateProtocolVersion offered protocol %s, asked for %s: an offer must be older than what was asked for",
+			offered, c.protocol)
 	case offered < c.config.minProtocol():
 		return fmt.Errorf("%w: the server speaks protocol %s, and min_protocol_version is %s",
 			ErrProtocolVersion, offered, c.config.minProtocol())
@@ -344,7 +347,7 @@ func (c *Conn) negotiateTLS(ctx context.Context, config *tls.Config) error {
 	case 'N':
 		return ErrTLSRefused
 	}
-	return ErrProtocol
+	return violation("the server answered the TLS request with %s, where 'S' or 'N' is allowed", strconv.QuoteRune(rune(answer[0])))
 }
 
 // handshake runs TLS over the connection. With sslcertmode=require it fails
@@ -461,7 +464,7 @@ func (a *authenticator) silentMethod() string {
 
 func (a *authenticator) handle(body []byte) error {
 	if len(body) < 4 {
-		return ErrProtocol
+		return violation("an Authentication message of %d bytes", len(body))
 	}
 	code, data := be32(body), body[4:]
 	switch code {
@@ -474,7 +477,7 @@ func (a *authenticator) handle(body []byte) error {
 		return a.send(AppendString(nil, a.conn.config.Password))
 	case authMD5:
 		if len(data) != 4 {
-			return ErrProtocol
+			return violation("an MD5 password request with a %d-byte salt, where 4 is allowed", len(data))
 		}
 		if err := a.password("md5"); err != nil {
 			return err
@@ -555,7 +558,7 @@ func (a *authenticator) beginSCRAM(mechanisms []byte) error {
 
 func (a *authenticator) continueSCRAM(challenge []byte) error {
 	if a.scram == nil {
-		return ErrProtocol
+		return violation("an AuthenticationSASLContinue with no SASL exchange begun")
 	}
 	final, err := a.scram.final(challenge)
 	if err != nil {
@@ -566,7 +569,7 @@ func (a *authenticator) continueSCRAM(challenge []byte) error {
 
 func (a *authenticator) finishSCRAM(signature []byte) error {
 	if a.scram == nil {
-		return ErrProtocol
+		return violation("an AuthenticationSASLFinal with no SASL exchange begun")
 	}
 	if err := a.scram.verify(signature); err != nil {
 		return err

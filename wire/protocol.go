@@ -49,3 +49,11 @@ func parseProtocolVersion(key, text string) (ProtocolVersion, error) {
 	}
 	return 0, fmt.Errorf("%w: %s=%s is not 3.0, 3.2 or latest", ErrInvalidConnString, key, text)
 }
+
+// cancelKeySizes says how long a cancel key the version allows.
+func (v ProtocolVersion) cancelKeySizes() string {
+	if v == Protocol30 {
+		return "4 bytes"
+	}
+	return "4 to " + strconv.Itoa(maxCancelKey) + " bytes"
+}
