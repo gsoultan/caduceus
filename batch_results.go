@@ -237,13 +237,15 @@ func (b *BatchResults) QueryRow() *Row {
 // It is idempotent, and the connection is free once it returns.
 func (b *BatchResults) Close() error {
 	err := b.close()
+	// Deferred, so that a tracer that panics does not keep a pool's
+	// connection, and its slot, for good.
+	if release := b.release; release != nil {
+		b.release = nil
+		defer release()
+	}
 	if ctx := b.traced; ctx != nil {
 		b.traced = nil
 		b.session.trace.batch.TraceBatchEnd(ctx, b.session, TraceBatchEndData{Err: err})
-	}
-	if release := b.release; release != nil {
-		b.release = nil
-		release()
 	}
 	return err
 }

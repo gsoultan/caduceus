@@ -72,9 +72,9 @@ func Connect(ctx context.Context, config *Config) (*Conn, error) {
 
 // connectOnce connects to the one server one names, within ConnectTimeout.
 func connectOnce(ctx context.Context, one *Config) (*Conn, error) {
-	if one.ConnectTimeout > 0 {
+	if timeout := one.connectTimeout(); timeout > 0 {
 		var cancel context.CancelFunc
-		ctx, cancel = context.WithTimeout(ctx, one.ConnectTimeout)
+		ctx, cancel = context.WithTimeout(ctx, timeout)
 		defer cancel()
 	}
 	conn, err := dial(ctx, one, one.firstProtocol())

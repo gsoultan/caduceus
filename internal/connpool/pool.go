@@ -94,13 +94,34 @@ func (p *Pool[C]) Acquire(ctx context.Context, wait func(error) error) (*Member[
 		p.stat.acquired(start)
 		return m, nil
 	}
-	m, err := p.connect(ctx)
+	m, err := p.connectHolding(ctx)
 	if err != nil {
-		<-p.slots
 		return nil, err
 	}
 	p.stat.acquired(start)
 	return m, nil
+}
+
+// connectHolding is connect for a caller holding a slot, which it frees if
+// the connect fails, a panic in Config.Connect included: a slot kept by a
+// panic that the program recovers from is never freed, and a pool that loses
+// MaxConns of them leaves every Acquire waiting.
+func (p *Pool[C]) connectHolding(ctx context.Context) (m *Member[C], err error) {
+	defer func() {
+		if m == nil {
+			<-p.slots
+		}
+	}()
+	return p.connect(ctx)
+}
+
+// ReleaseUnless releases m unless *held says that what was opened on it has
+// taken over its release. Deferred right after Acquire, it gives back the
+// connection of a call that failed or panicked before handing it on.
+func (p *Pool[C]) ReleaseUnless(m *Member[C], held *bool) {
+	if !*held {
+		p.Release(m)
+	}
 }
 
 // Release gives m back, kept if it is sound and closed otherwise, and frees

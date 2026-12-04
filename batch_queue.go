@@ -35,7 +35,7 @@ func (b *Batch) Len() int { return len(b.queued) }
 // callback on its result in order. The first error, a statement's or a
 // callback's, stops the callbacks and is returned; the rest of the batch is
 // still read, so the connection is free again when Run returns.
-func (b *Batch) Run(ctx context.Context, db BatchSender) error {
+func (b *Batch) Run(ctx context.Context, db BatchSender) (err error) {
 	queries := make([]Query, len(b.queued))
 	for i, q := range b.queued {
 		queries[i] = Query{SQL: q.SQL, Arguments: q.Arguments}
@@ -44,11 +44,14 @@ func (b *Batch) Run(ctx context.Context, db BatchSender) error {
 	if err != nil {
 		return err
 	}
-	err = b.callBack(results)
-	if closed := results.Close(); err == nil {
-		err = closed
-	}
-	return err
+	// Closed even when a callback panics, which would otherwise leave the
+	// connection busy, and a pool's connection never given back.
+	defer func() {
+		if closed := results.Close(); err == nil {
+			err = closed
+		}
+	}()
+	return b.callBack(results)
 }
 
 // callBack runs each queued statement's callback on its result.

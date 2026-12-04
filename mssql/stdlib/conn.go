@@ -125,6 +125,11 @@ func (c *Conn) ResetSession(context.Context) error {
 	if !c.IsValid() {
 		return driver.ErrBadConn
 	}
+	// A connection the server closed while it sat idle is refused here, so
+	// database/sql opens another rather than failing the caller with it.
+	if c.conn.CheckConn() != nil {
+		return driver.ErrBadConn
+	}
 	c.conn.ResetSession()
 	return nil
 }

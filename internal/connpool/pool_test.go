@@ -271,3 +271,50 @@ func TestLimits(t *testing.T) {
 		t.Fatalf("an unrelated key: ok %v, err %v", ok, err)
 	}
 }
+
+// TestPanicFreesSlot proves a Connect that panics, and a call that panics
+// between Acquire and handing its connection on, each give their slot back:
+// a pool that kept them would, after MaxConns recovered panics, leave every
+// Acquire waiting for good.
+func TestPanicFreesSlot(t *testing.T) {
+	panicking := atomic.Bool{}
+	h := newHarness(t, func(c *Config[*fake]) {
+		connect := c.Connect
+		c.Connect = func(ctx context.Context) (*fake, error) {
+			if panicking.Load() {
+				panic("connect")
+			}
+			return connect(ctx)
+		}
+	})
+	ctx := context.Background()
+	recovered := func(fn func()) {
+		defer func() { _ = recover() }()
+		fn()
+	}
+
+	panicking.Store(true)
+	for range 3 {
+		recovered(func() { _, _ = h.pool.Acquire(ctx, wrap) })
+	}
+	panicking.Store(false)
+	for range 3 {
+		recovered(func() {
+			m, err := h.pool.Acquire(ctx, wrap)
+			if err != nil {
+				t.Fatal(err)
+			}
+			held := false
+			defer h.pool.ReleaseUnless(m, &held)
+			panic("between acquire and hand-off")
+		})
+	}
+
+	wait, cancel := context.WithTimeout(ctx, time.Second)
+	defer cancel()
+	for range 2 {
+		if _, err := h.pool.Acquire(wait, wrap); err != nil {
+			t.Fatalf("Acquire() after recovered panics = %v, want a connection", err)
+		}
+	}
+}

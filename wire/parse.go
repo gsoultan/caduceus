@@ -450,6 +450,10 @@ func (c *Config) timeout(text string) error {
 		return fmt.Errorf("%w: connect_timeout is not a number of seconds", ErrInvalidConnString)
 	}
 	c.ConnectTimeout = time.Duration(seconds) * time.Second
+	if seconds == 0 {
+		// libpq's connect_timeout=0 is no timeout at all.
+		c.ConnectTimeout = -1
+	}
 	return nil
 }
 

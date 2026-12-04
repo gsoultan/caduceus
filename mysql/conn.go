@@ -4,10 +4,14 @@ package mysql
 
 import (
 	"context"
+	"crypto/tls"
+	"fmt"
 	"net"
 	"strconv"
 	"sync/atomic"
 	"time"
+
+	"github.com/gsoultan/caduceus/internal/liveness"
 )
 
 // Conn is one connection to a MySQL or MariaDB server.
@@ -149,3 +153,33 @@ func (c *Conn) killQuery() {
 
 // killTimeout bounds the KILL QUERY sent when a context ends mid-statement.
 const killTimeout = 5 * time.Second
+
+// CheckConn reports, without a round trip and without waiting on the server,
+// whether a connection between exchanges still looks usable. A server that
+// hung up, by a restart, a failover or an idle timeout of its own or of a load
+// balancer in front of it, or that sent something unasked, is found, and the
+// connection closed and the error returned. It cannot see a peer that
+// vanished without a word, which only a statement, or TCP keepalives, can
+// find. Off Linux, macOS and the BSDs it can only see a connection already
+// closed. A busy connection is not looked at.
+func (c *Conn) CheckConn() error {
+	if c.closed.Load() {
+		return ErrClosed
+	}
+	if c.open {
+		return nil
+	}
+	if err := liveness.Check(c.netConn, socketOf(c.netConn)); err != nil {
+		_ = c.fail(err)
+		return fmt.Errorf("mysql: connection is no longer usable: %w", err)
+	}
+	return nil
+}
+
+// socketOf is the network connection under TLS, or conn itself.
+func socketOf(conn net.Conn) net.Conn {
+	if t, ok := conn.(*tls.Conn); ok {
+		return t.NetConn()
+	}
+	return conn
+}

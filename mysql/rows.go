@@ -31,13 +31,15 @@ type Rows struct {
 // finish runs what waits on the end of the rows: the tracer's end, then the
 // pool's release.
 func (r *Rows) finish() {
+	// Deferred, so that a tracer that panics does not keep a pool's
+	// connection, and its slot, for good.
+	if f := r.giveBack; f != nil {
+		r.giveBack = nil
+		defer f()
+	}
 	if t := r.traced; t != nil {
 		r.traced = nil
 		t(r.err)
-	}
-	if f := r.giveBack; f != nil {
-		r.giveBack = nil
-		f()
 	}
 }
 

@@ -115,7 +115,9 @@ func (c *PoolConfig) limits() connpool.Limits {
 // ClickHouse has no transactions and no session state the native protocol
 // carries from one query to the next, so a connection is given back as it
 // is, at no round trip. One closed, in the middle of a result, or past
-// MaxConnLifetime is closed rather than kept.
+// MaxConnLifetime is closed rather than kept. One idle for longer than a
+// second is checked as it is handed out, without a round trip, for a server
+// that hung up on it meanwhile.
 type Pool struct {
 	config PoolConfig
 	pool   *connpool.Pool[*Conn]
@@ -146,6 +148,7 @@ func NewPoolConfig(_ context.Context, config *PoolConfig) (*Pool, error) {
 	p.pool = connpool.New(connpool.Config[*Conn]{
 		Connect: p.connect,
 		Recycle: recycle,
+		Probe:   (*Conn).CheckConn,
 		Limits:  limits,
 	})
 	return p, nil
@@ -159,12 +162,20 @@ func (p *Pool) connect(ctx context.Context) (*Conn, error) {
 	if err != nil {
 		return nil, err
 	}
-	if p.config.AfterConnect != nil {
-		if err := p.config.AfterConnect(ctx, conn); err != nil {
-			_ = conn.Close(ctx)
-			return nil, fmt.Errorf("clickhouse: AfterConnect: %w", err)
-		}
+	if p.config.AfterConnect == nil {
+		return conn, nil
 	}
+	// The connection is closed if AfterConnect fails or panics.
+	kept := false
+	defer func() {
+		if !kept {
+			_ = conn.Close(context.WithoutCancel(ctx))
+		}
+	}()
+	if err := p.config.AfterConnect(ctx, conn); err != nil {
+		return nil, fmt.Errorf("clickhouse: AfterConnect: %w", err)
+	}
+	kept = true
 	return conn, nil
 }
 
@@ -208,11 +219,13 @@ func (p *Pool) Query(ctx context.Context, sql string, args ...any) (*Rows, error
 	if err != nil {
 		return nil, err
 	}
+	held := false
+	defer p.pool.ReleaseUnless(m, &held)
 	rows, err := m.Conn.Query(ctx, sql, args...)
 	if err != nil {
-		p.pool.Release(m)
 		return nil, err
 	}
+	held = true
 	p.holdUntilDone(rows, m)
 	return rows, nil
 }
@@ -224,11 +237,13 @@ func (p *Pool) QueryRow(ctx context.Context, sql string, args ...any) *Row {
 	if err != nil {
 		return &Row{err: err}
 	}
+	held := false
+	defer p.pool.ReleaseUnless(m, &held)
 	row := m.Conn.QueryRow(ctx, sql, args...)
 	if row.err != nil {
-		p.pool.Release(m)
 		return row
 	}
+	held = true
 	p.holdUntilDone(row.rows, m)
 	return row
 }
@@ -249,12 +264,13 @@ func (p *Pool) PrepareBatch(ctx context.Context, sql string) (*Batch, error) {
 	if err != nil {
 		return nil, err
 	}
+	held := false
+	defer p.pool.ReleaseUnless(m, &held)
 	b, err := m.Conn.PrepareBatch(ctx, sql)
 	if err != nil {
-		p.pool.Release(m)
 		return nil, err
 	}
-	b.release = p.pool.ReleaseOnce(m)
+	b.release, held = p.pool.ReleaseOnce(m), true
 	return b, nil
 }
 
