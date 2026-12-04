@@ -55,8 +55,24 @@ func (c *Conn) notified(body []byte) {
 	case c.config.OnNotification != nil:
 		c.config.OnNotification(note)
 	default:
-		c.notifications = append(c.notifications, note)
+		c.queueNotification(note)
 	}
+}
+
+// queueNotification keeps a notification for WaitForNotification, dropping the
+// oldest when the queue is full.
+func (c *Conn) queueNotification(note Notification) {
+	limit := c.config.maxQueuedNotifications()
+	if limit > 0 && len(c.notifications) >= limit {
+		drop := len(c.notifications) - limit + 1
+		// Moved down rather than resliced, so that the array is reused and
+		// the dropped payloads are let go.
+		n := copy(c.notifications, c.notifications[drop:])
+		clear(c.notifications[n:])
+		c.notifications = c.notifications[:n]
+		c.dropped += uint64(drop)
+	}
+	c.notifications = append(c.notifications, note)
 }
 
 // noticed hands a NoticeResponse to OnNotice.

@@ -72,6 +72,8 @@ type Conn struct {
 	txStatus byte
 
 	notifications []Notification
+	// dropped counts the notifications pushed out of a full queue.
+	dropped uint64
 
 	// mark coalesces the wakeups of a long result.
 	mark watermark
@@ -174,6 +176,10 @@ func (c *Conn) Notifications() []Notification {
 	c.notifications = nil
 	return pending
 }
+
+// DroppedNotifications is how many notifications have been dropped, oldest
+// first, because the queue was full; see Config.MaxQueuedNotifications.
+func (c *Conn) DroppedNotifications() uint64 { return c.dropped }
 
 // Close sends Terminate and closes the connection. It is idempotent, and it is
 // bounded by ctx and by a short grace period whatever ctx says, so a dead server

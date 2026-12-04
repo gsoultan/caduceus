@@ -38,3 +38,34 @@ func TestLiveCancelKillsTheStatement(t *testing.T) {
 		time.Sleep(100 * time.Millisecond)
 	}
 }
+// A burst of cancelled statements used to open one KILL connection each, all
+// at once, against a server already short of connections.
+func TestKillLimiterBoundsEachServer(t *testing.T) {
+	l := &killLimiter{slots: map[string]chan struct{}{}}
+	var releases []func()
+	for range maxConcurrentKills {
+		release, ok := l.acquire(t.Context(), "a")
+		if !ok {
+			t.Fatal("a slot under the limit was refused")
+		}
+		releases = append(releases, release)
+	}
+
+	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Millisecond)
+	defer cancel()
+	if _, ok := l.acquire(ctx, "a"); ok {
+		t.Fatal("a slot past the limit was given")
+	}
+	if release, ok := l.acquire(t.Context(), "b"); !ok {
+		t.Fatal("another server shares the first one's slots")
+	} else {
+		release()
+	}
+
+	releases[0]()
+	ctx, cancel = context.WithTimeout(t.Context(), time.Second)
+	defer cancel()
+	if _, ok := l.acquire(ctx, "a"); !ok {
+		t.Fatal("a released slot was not handed on")
+	}
+}
