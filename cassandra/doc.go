@@ -32,5 +32,8 @@
 // library has neither LZ4 nor Snappy.
 //
 // Session.NewScyllaCDCSource reads ScyllaDB's change data capture, its CDC
-// log tables, as a cdc.Source.
+// log tables, as a cdc.Source. Session.NewCommitLogSource reads Apache
+// Cassandra's, the commit log segments a node with cdc_enabled keeps in
+// cdc_raw, as one: commit log versions 6 to 8 (Cassandra 3.0 to 5.0),
+// uncompressed or compressed with LZ4, Snappy or Deflate.
 package cassandra

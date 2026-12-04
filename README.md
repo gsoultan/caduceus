@@ -8,7 +8,9 @@ Package `caduceus/mysql` is a MySQL and MariaDB driver built the same way; see
 SQL Server and Azure SQL; see [SQL Server](#sql-server). Package
 `caduceus/clickhouse` is one for ClickHouse; see [ClickHouse](#clickhouse).
 Package `caduceus/mongo` is one for MongoDB, change streams included; see
-[MongoDB](#mongodb). Package `caduceus/oracle` is one for Oracle Database,
+[MongoDB](#mongodb). Package `caduceus/cassandra` is one for Apache Cassandra
+and ScyllaDB; see [Cassandra and ScyllaDB](#cassandra-and-scylladb). Package
+`caduceus/oracle` is one for Oracle Database,
 LogMiner change data capture included; see [Oracle](#oracle). Package
 `caduceus/cdc` is the change data capture interface they share.
 
@@ -815,6 +817,54 @@ err = users.FindOne(ctx, bson.D{{"_id", res.InsertedID}}).Decode(&user)
 | **Change streams** | `Watch` on a collection, a database or the deployment, with full documents and pre-images, resuming by itself from its last resume token |
 | **CDC** | `Client.NewCDCSource` reads change streams as a `cdc.Source`: each change with its key, before and after, and a `Position` to resume from |
 
+## Cassandra and ScyllaDB
+
+Package `caduceus/cassandra` is an Apache Cassandra and ScyllaDB driver built
+the same way: version 4 of the native protocol, standard library only, in the
+same module.
+
+```go
+import "github.com/gsoultan/caduceus/cassandra"
+
+s, err := cassandra.Connect(ctx, "cassandra://app:secret@10.0.0.1,10.0.0.2/shop?local_dc=dc1")
+if err != nil {
+	return err
+}
+defer s.Close()
+
+id := cassandra.RandomUUID()
+err = s.Exec(ctx, "INSERT INTO users (id, name) VALUES (?, ?)", id, "Ada")
+var name string
+err = s.QueryRow(ctx, "SELECT name FROM users WHERE id = ?", id).Scan(&name)
+```
+
+| | |
+| :--- | :--- |
+| **Cluster** | the nodes found in `system.peers` and followed through the topology and status events the server pushes; up to 32,768 requests multiplexed over each connection; `local_dc` for a data center aware choice of node; token-aware routing, the partition key a statement binds hashed with Murmur3 to reach a replica; reads, and writes marked idempotent, fall over to the next node |
+| **Query** | `Exec`, `Query`, `QueryRow`, `ExecBatch` (logged, unlogged, counter); a statement with arguments is prepared once per connection and executed by its id, prepared again when a node forgets it; paging as `Next` reaches the end of each page; consistency, serial consistency and timestamps per statement |
+| **Types** | every CQL type: collections, user-defined types, tuples, `duration`, `varint`, `decimal`, and Cassandra 5.0's `vector` |
+| **CDC** | `NewCommitLogSource` reads Apache Cassandra's change data capture as a `cdc.Source`: the commit log segments a node with `cdc_enabled` links into `cdc_raw`, read up to what the index file says is synced, every write to a table `WITH cdc = true`: inserts, updates with the columns set and set to null, collection elements added or the whole collection replaced, row, range and partition deletions. Commit log versions 6 to 8 (Cassandra 3.0 to 5.0), uncompressed or LZ4, Snappy or Deflate. It runs beside the node, one source per node; each change carries a position to resume from, and `Ack` with `Delete` removes the segments read, so that `cdc_raw` does not fill. `NewScyllaCDCSource` reads ScyllaDB's CDC log tables, with pre- and post-images when the table has them, following the CDC generations and their streams |
+
+CI tests against Cassandra 4.1 and 5.0 and ScyllaDB 6.2.
+
+## CockroachDB
+
+CockroachDB speaks PostgreSQL's protocol, so `caduceus` itself is its driver.
+Package `caduceus/cockroach` adds its change data capture:
+`NewChangefeedSource` runs a sinkless changefeed (`EXPERIMENTAL CHANGEFEED
+FOR`) on a connection of its own and reads it as a `cdc.Source`. It asks for
+before images, commit timestamps and resolved timestamps, holds changes
+until a resolved timestamp covers them, and hands them on in commit order:
+inserts, updates with `Before` and `After`, deletes with `Before`, the key
+from the primary key, and the changes of one transaction under one `TxID`.
+Each resolved timestamp is the `Position` of the last change it covers, so a
+source resumed from it reads each change once. Values keep their JSON
+form, with numbers as `json.Number` so that a `DECIMAL` or an `INT8` keeps
+its digits. `InitialScan` emits the tables' rows first; `Cursor` starts at a
+past time. A broken feed is started again from the last resolved timestamp.
+Rangefeeds must be on (`kv.rangefeed.enabled`). CI tests against
+CockroachDB 24.3 and 25.2.
+
 ## Oracle
 
 Package `caduceus/oracle` is an Oracle Database driver built the same way: the
@@ -868,6 +918,8 @@ speak, so 19c and 21c should work as well.
 | `caduceus/clickhouse/stdlib` | the `database/sql` driver for ClickHouse, registered as `caduceus-clickhouse` |
 | `caduceus/mongo` | MongoDB: `Client`, `Database`, `Collection`, `Cursor`, `Session`, `ChangeStream`, `Config` and `ParseConfig`, `CommandTracer`, OP_MSG, its logins, topology and server selection |
 | `caduceus/mongo/bson` | BSON: `Marshal`, `Unmarshal`, `D`, `M`, `A`, `Raw`, `ObjectID`, `Decimal128` and the other BSON types, Extended JSON |
+| `caduceus/cassandra` | Apache Cassandra and ScyllaDB: `Session`, `Iter`, `Row`, `Batch`, `Config` and `ParseConfig`, `UUID`, `Decimal`, `Duration`, `CommitLogSource`, `ScyllaCDCSource`, the native protocol, version 4 |
+| `caduceus/cockroach` | CockroachDB changefeeds as a `cdc.Source`: `ChangefeedSource`, `ChangefeedOptions` |
 | `caduceus/oracle` | Oracle Database: `Conn`, `Rows`, `Row`, `Tx`, `Config` and `ParseConfig`, `Number`, `Out`, `LogMinerSource`, TNS, TTC and the O5LOGON login |
 | `caduceus/oracle/stdlib` | the `database/sql` driver for Oracle, registered as `caduceus-oracle` |
 | `caduceus/cdc` | the change data capture interface every database's source implements: `Source`, `Change`, `Position`, `Acker` |
@@ -882,6 +934,8 @@ MYSQL_URL='mysql://root:…@127.0.0.1:3306/app' go test -race ./mysql/...  # MyS
 MSSQL_URL='sqlserver://sa:…@127.0.0.1:1433?TrustServerCertificate=true' go test -race ./mssql/...  # SQL Server
 CLICKHOUSE_URL='clickhouse://default:…@127.0.0.1:9000/default' go test -race ./clickhouse/...  # ClickHouse
 MONGO_URL='mongodb://root:…@127.0.0.1:27017/' go test -race ./mongo/...  # MongoDB; a replica set for transactions and change streams
+CASSANDRA_URL='cassandra://cassandra:…@127.0.0.1:9042' CASSANDRA_CDC_DIR=/var/lib/cassandra/cdc_raw go test -race ./cassandra/...  # Cassandra or ScyllaDB
+COCKROACH_URL='postgres://root@127.0.0.1:26257/defaultdb?sslmode=disable' go test -race ./cockroach/...  # CockroachDB
 ORACLE_URL='oracle://app:…@127.0.0.1:1521/FREEPDB1' ORACLE_LOGMINER_URL='oracle://system:…@127.0.0.1:1521/FREEPDB1' go test -race ./oracle/...  # Oracle
 ```
 
