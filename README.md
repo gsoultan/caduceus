@@ -12,7 +12,8 @@ Package `caduceus/mongo` is one for MongoDB, change streams included; see
 and ScyllaDB; see [Cassandra and ScyllaDB](#cassandra-and-scylladb). Package
 `caduceus/oracle` is one for Oracle Database,
 LogMiner change data capture included; see [Oracle](#oracle). Package `caduceus/qdrant` is a client for
-the Qdrant vector database; see [Qdrant](#qdrant). Package
+the Qdrant vector database; see [Qdrant](#qdrant). Package `caduceus/milvus` is a client for
+the Milvus vector database; see [Milvus](#milvus). Package
 `caduceus/cdc` is the change data capture interface they share.
 
 ```go
@@ -942,6 +943,53 @@ hits, err := client.Search(ctx, "docs", qdrant.Search{
 
 CI tests against Qdrant 1.13 and the latest release.
 
+## Milvus
+
+Package `caduceus/milvus` is a client for the Milvus vector database over its
+gRPC API, standard library only, in the same module: it shares the
+`internal/grpcx` and `internal/protowire` packages with Qdrant, so protobuf is
+written and read field by field without generated code.
+
+```go
+import "github.com/gsoultan/caduceus/milvus"
+
+client, err := milvus.Connect(ctx, "milvus://root:Milvus@127.0.0.1:19530")
+if err != nil {
+	return err
+}
+defer client.Close()
+
+err = client.CreateCollection(ctx, milvus.Schema{
+	Name: "docs",
+	Fields: []milvus.Field{
+		{Name: "id", Type: milvus.Int64, PrimaryKey: true},
+		{Name: "title", Type: milvus.VarChar, MaxLength: 200},
+		{Name: "embedding", Type: milvus.FloatVector, Dim: 384},
+	},
+}, nil)
+err = client.CreateIndex(ctx, "docs", "embedding", milvus.Index{Type: "HNSW", Metric: "COSINE"})
+err = client.LoadCollection(ctx, "docs")
+_, err = client.Insert(ctx, "docs", "",
+	milvus.Int64Column("id", ids),
+	milvus.VarCharColumn("title", titles),
+	milvus.FloatVectorColumn("embedding", embeddings))
+hits, err := client.Search(ctx, "docs", milvus.Search{
+	Vectors: [][]float32{query}, Limit: 5, OutputFields: []string{"title"},
+	Filter: `title like "Go%"`,
+})
+```
+
+| | |
+| :--- | :--- |
+| **Connect** | `milvus://user:password@host:19530/database`, `milvuss://` for TLS; `token` (an API key, or `user:password`), `tls=true` or `insecure`, `timeout`. A context's deadline is sent as `grpc-timeout` |
+| **Collections** | `CreateCollection` from a `Schema` (primary keys, AutoID, VarChar lengths, arrays, partition keys, dynamic fields), `DescribeCollection`, `HasCollection`, `ListCollections`, `DropCollection`; partitions and databases |
+| **Indexes and loading** | `CreateIndex` with any index type, metric and parameters, `DescribeIndexes`, `DropIndex`; `LoadCollection` waits until the collection is loaded; `ReleaseCollection`, `LoadState`, `Flush` |
+| **Data** | `Insert`, `Upsert` and `Delete` by expression, column by column: Bool, the integers, Float, Double, VarChar, JSON, Array, dense float, binary, float16 and bfloat16 vectors, sparse vectors, and dynamic fields in `$meta` |
+| **Search and query** | `Search` with dense or sparse vectors, a filter expression, limit and offset, index parameters, group by, partitions and consistency level; `Query` by expression with output fields, read back as a `ResultSet` of columns or rows |
+| **Errors** | `*milvus.Error` with Milvus's code and reason; `IsNotFound`. A response past 64 MiB is refused. The password never appears in an error |
+
+CI tests against Milvus 2.4 and 2.5 standalone, with authentication on.
+
 ## Packages
 
 | Package | Contents |
@@ -965,6 +1013,7 @@ CI tests against Qdrant 1.13 and the latest release.
 | `caduceus/oracle` | Oracle Database: `Conn`, `Rows`, `Row`, `Tx`, `Config` and `ParseConfig`, `Number`, `Out`, `LogMinerSource`, TNS, TTC and the O5LOGON login |
 | `caduceus/oracle/stdlib` | the `database/sql` driver for Oracle, registered as `caduceus-oracle` |
 | `caduceus/qdrant` | Qdrant: `Client`, `Config` and `ParseConfig`, collections, `Point`, `Search`, `Filter` and its conditions, `Error`, over gRPC |
+| `caduceus/milvus` | Milvus: `Client`, `Config` and `ParseConfig`, `Schema`, `Column`, `Index`, `Search`, `Query`, `ResultSet`, `Error`, over gRPC |
 | `caduceus/cdc` | the change data capture interface every database's source implements: `Source`, `Change`, `Position`, `Acker` |
 | `caduceus/gss` | Kerberos login, `wire.Config.NewGSS = gss.New`, and GSSAPI encryption with `gssencmode`; a module of its own, on gokrb5, so that only a program that asks for Kerberos downloads it |
 
@@ -981,6 +1030,7 @@ CASSANDRA_URL='cassandra://cassandra:…@127.0.0.1:9042' CASSANDRA_CDC_DIR=/var/
 COCKROACH_URL='postgres://root@127.0.0.1:26257/defaultdb?sslmode=disable' go test -race ./cockroach/...  # CockroachDB
 ORACLE_URL='oracle://app:…@127.0.0.1:1521/FREEPDB1' ORACLE_LOGMINER_URL='oracle://system:…@127.0.0.1:1521/FREEPDB1' go test -race ./oracle/...  # Oracle
 QDRANT_URL='qdrant://127.0.0.1:6334?api_key=…' go test -race ./qdrant/...  # Qdrant
+MILVUS_URL='milvus://root:Milvus@127.0.0.1:19530' go test -race ./milvus/...  # Milvus
 ```
 
 Two more variables add tests that need more than one server. `POOLER_URL`
