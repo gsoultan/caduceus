@@ -62,6 +62,8 @@ type Conn struct {
 	// ready is set once the login is over: a statement can run from then
 	// on, which a context that ends during it kills.
 	ready, killed bool
+	// dumping is set while the connection carries a binary log stream.
+	dumping bool
 
 	closed atomic.Bool
 }

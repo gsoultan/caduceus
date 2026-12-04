@@ -164,6 +164,15 @@ func (r *reader) tuple(rel *Relation, keyOnly bool) map[string]any {
 		if r.err != nil {
 			return nil
 		}
+		switch kind {
+		case tupleNull, tupleText, tupleBinary, tupleUnchanged:
+		default:
+			// Checked before a column past the relation's is dropped,
+			// so that a malformed one is refused there too, as
+			// DecodeEvent refuses it.
+			r.err = ErrMalformed
+			return nil
+		}
 		if i >= len(rel.Columns) {
 			// More columns than the relation named: what cannot be named is dropped.
 			continue
