@@ -38,6 +38,7 @@ func TestLiveCancelKillsTheStatement(t *testing.T) {
 		time.Sleep(100 * time.Millisecond)
 	}
 }
+
 // A burst of cancelled statements used to open one KILL connection each, all
 // at once, against a server already short of connections.
 func TestKillLimiterBoundsEachServer(t *testing.T) {
