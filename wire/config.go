@@ -19,6 +19,12 @@ import (
 // limit below that would refuse rows the server is happy to send.
 const DefaultMaxMessageSize = 1<<30 + 1<<20
 
+// DefaultConnectTimeout bounds each server's dial and login when neither
+// ConnectTimeout nor the caller's context does. Without it a server, or a
+// load balancer in front of one, that accepts the connection and never
+// answers holds Connect, and a pool's Acquire, for good.
+const DefaultConnectTimeout = 30 * time.Second
+
 // Config is everything needed to open a connection, resolved once from a
 // connection string by ParseConfig. Opening many connections from one Config
 // re-reads nothing: no environment, no password file, no certificate.
@@ -142,7 +148,9 @@ type Config struct {
 	SSLCertMode string
 
 	// ConnectTimeout bounds dialling and logging in when the caller's context
-	// has no earlier deadline. Zero means only the context bounds it.
+	// has no earlier deadline. Zero means DefaultConnectTimeout; a negative
+	// one, which connect_timeout=0 sets as in libpq, leaves only the context
+	// to bound it.
 	ConnectTimeout time.Duration
 
 	// CancelDelay, when positive, keeps a connection whose context ends in the
@@ -411,4 +419,16 @@ func (c *Config) maxMessage() int {
 		return c.MaxMessageSize
 	}
 	return DefaultMaxMessageSize
+}
+
+// connectTimeout is how long one server's dial and login may take: zero for
+// no bound of the connection's own.
+func (c *Config) connectTimeout() time.Duration {
+	switch {
+	case c.ConnectTimeout > 0:
+		return c.ConnectTimeout
+	case c.ConnectTimeout < 0:
+		return 0
+	}
+	return DefaultConnectTimeout
 }

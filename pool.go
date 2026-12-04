@@ -133,12 +133,13 @@ func (p *Pool) Query(ctx context.Context, sql string, args ...any) (*Rows, error
 	if err != nil {
 		return nil, err
 	}
+	held := false
+	defer p.unlessHeld(m, &held)
 	rows, err := m.conn.Query(ctx, sql, args...)
 	if err != nil {
-		p.release(m)
 		return nil, err
 	}
-	rows.release = p.once(m)
+	rows.release, held = p.once(m), true
 	return rows, nil
 }
 
@@ -149,12 +150,13 @@ func (p *Pool) QueryRow(ctx context.Context, sql string, args ...any) *Row {
 	if err != nil {
 		return &Row{err: err}
 	}
+	held := false
+	defer p.unlessHeld(m, &held)
 	row := m.conn.QueryRow(ctx, sql, args...)
 	if row.err != nil {
-		p.release(m)
 		return row
 	}
-	row.rows.release = p.once(m)
+	row.rows.release, held = p.once(m), true
 	return row
 }
 
@@ -165,12 +167,13 @@ func (p *Pool) SendBatch(ctx context.Context, queries []Query) (*BatchResults, e
 	if err != nil {
 		return nil, err
 	}
+	held := false
+	defer p.unlessHeld(m, &held)
 	results, err := m.conn.SendBatch(ctx, queries)
 	if err != nil {
-		p.release(m)
 		return nil, err
 	}
-	results.release = p.once(m)
+	results.release, held = p.once(m), true
 	return results, nil
 }
 
@@ -207,12 +210,13 @@ func (p *Pool) BeginTx(ctx context.Context, options TxOptions) (*Tx, error) {
 	if err != nil {
 		return nil, err
 	}
+	held := false
+	defer p.unlessHeld(m, &held)
 	tx, err := m.conn.BeginTx(ctx, options)
 	if err != nil {
-		p.release(m)
 		return nil, err
 	}
-	tx.release = p.once(m)
+	tx.release, held = p.once(m), true
 	return tx, nil
 }
 
@@ -259,13 +263,35 @@ func (p *Pool) acquire(ctx context.Context) (*pooled, error) {
 		p.stat.acquired(start)
 		return m, nil
 	}
-	m, err := p.connect(ctx)
+	m, err := p.connectHolding(ctx)
 	if err != nil {
-		<-p.slots
 		return nil, err
 	}
 	p.stat.acquired(start)
 	return m, nil
+}
+
+// connectHolding is connect for a caller holding a slot, which it frees if
+// the connect fails, AfterConnect's panic included: a slot kept by a panic
+// that the program recovers from is never freed, and a pool that loses
+// MaxConns of them leaves every Acquire waiting.
+func (p *Pool) connectHolding(ctx context.Context) (m *pooled, err error) {
+	defer func() {
+		if m == nil {
+			<-p.slots
+		}
+	}()
+	return p.connect(ctx)
+}
+
+// unlessHeld gives m back unless *held says what was opened on it has taken
+// over its release. Deferred, it frees the connection of a call that failed or
+// panicked before handing it on: a panic in a Valuer, a QueryRewriter or a
+// tracer must not keep a connection, and its slot, for good.
+func (p *Pool) unlessHeld(m *pooled, held *bool) {
+	if !*held {
+		p.release(m)
+	}
 }
 
 // takeIdle takes the most recently returned idle connection that is still
@@ -333,9 +359,8 @@ func (p *Pool) connect(ctx context.Context) (*pooled, error) {
 		return nil, err
 	}
 	if p.config.AfterConnect != nil {
-		if err := p.config.AfterConnect(ctx, conn); err != nil {
-			closeConn(conn)
-			return nil, fmt.Errorf("caduceus: AfterConnect: %w", err)
+		if err := p.afterConnect(ctx, conn); err != nil {
+			return nil, err
 		}
 	}
 	p.stat.total.Add(1)
@@ -343,6 +368,22 @@ func (p *Pool) connect(ctx context.Context) (*pooled, error) {
 	p.stat.inUse.Add(1)
 	now := time.Now()
 	return &pooled{conn: conn, born: now, returned: now}, nil
+}
+
+// afterConnect runs AfterConnect on a new connection, closing it if the hook
+// fails or panics.
+func (p *Pool) afterConnect(ctx context.Context, conn *Conn) (err error) {
+	ok := false
+	defer func() {
+		if !ok {
+			closeConn(conn)
+		}
+	}()
+	if err := p.config.AfterConnect(ctx, conn); err != nil {
+		return fmt.Errorf("caduceus: AfterConnect: %w", err)
+	}
+	ok = true
+	return nil
 }
 
 // release gives m back, kept if it is sound and idle and closed otherwise,
