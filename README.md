@@ -11,7 +11,8 @@ Package `caduceus/mongo` is one for MongoDB, change streams included; see
 [MongoDB](#mongodb). Package `caduceus/cassandra` is one for Apache Cassandra
 and ScyllaDB; see [Cassandra and ScyllaDB](#cassandra-and-scylladb). Package
 `caduceus/oracle` is one for Oracle Database,
-LogMiner change data capture included; see [Oracle](#oracle). Package
+LogMiner change data capture included; see [Oracle](#oracle). Package `caduceus/elastic` is a client for
+Elasticsearch and OpenSearch; see [Elasticsearch and OpenSearch](#elasticsearch-and-opensearch). Package
 `caduceus/cdc` is the change data capture interface they share.
 
 ```go
@@ -900,6 +901,47 @@ err = conn.QueryRow(ctx, "SELECT name FROM users WHERE id = :1", 42).Scan(&name)
 CI tests against Oracle 23ai Free. The protocol is the one 12.2 and later
 speak, so 19c and 21c should work as well.
 
+## Elasticsearch and OpenSearch
+
+Package `caduceus/elastic` is a client for Elasticsearch and OpenSearch over
+their REST API, on `net/http` and `encoding/json`, standard library only, in
+the same module.
+
+```go
+import "github.com/gsoultan/caduceus/elastic"
+
+client, err := elastic.Connect(ctx, "https://elastic:secret@es1:9200,es2:9200")
+if err != nil {
+	return err
+}
+defer client.Close()
+
+_, err = client.Index(ctx, "books", "1", Book{Title: "Dune"}, elastic.RefreshDefault)
+
+res, err := client.Search(ctx, "books", map[string]any{
+	"query": map[string]any{"match": map[string]any{"title": "dune"}},
+})
+for _, hit := range res.Hits.Hits {
+	var b Book
+	err = hit.Decode(&b)
+}
+
+nearest, err := client.KNN(ctx, "books", "embedding", queryVector, 10, 0, nil)
+```
+
+| | |
+| :--- | :--- |
+| **Connect** | one or more node URLs, `https://user:password@es1:9200,es2:9200`, or the schemes `elasticsearch` and `opensearch` (`elasticsearchs`, `opensearchs` for TLS); `compress`, `api_key`, `insecure`, `server_name`. Basic, API key and bearer authentication; `Config.TLS`, `Header`, `Transport` |
+| **Nodes** | requests go to each node in turn; one that fails is passed over for 30 seconds. A request goes to the next node when that cannot run it twice: always when it never reached a node, and for GET, HEAD, PUT and DELETE also on a 502, 503 or 504. A POST that reached a node is never sent again |
+| **Documents** | `Index` (by id, or one the cluster makes up), `Create`, `Get`, `Update` (with upsert), `Delete`; `CreateIndex`, `DeleteIndex`, `IndexExists`, `Refresh`; `Refresh` options on every write |
+| **Bulk** | `Bulk` gathers index, create, update and delete writes as NDJSON in one reused buffer and returns each item's outcome, the failed ones with their error |
+| **Search** | `Search` with any query DSL, hits decoded with `Hit.Decode`, totals, aggregations, highlights; `Count`; `NewScroll` reads every match a page at a time and clears the scroll when done or closed |
+| **Vectors** | `KNN` runs an approximate nearest-neighbour search, with an optional filter, as Elasticsearch's `knn` on a `dense_vector` field or OpenSearch's `knn` query on a `knn_vector` field, whichever the cluster is |
+| **SQL** | `SQL` through Elasticsearch SQL or the OpenSearch SQL plugin, read a page at a time by cursor, with `Scan`; parameters bound by Elasticsearch, never interpolated |
+| **Errors** | `*elastic.Error` with the status, the error type, reason and root cause; `IsNotFound`, `IsConflict`. A response past `MaxResponseSize` (256 MiB) is refused rather than read. Credentials never appear in an error |
+
+CI tests against Elasticsearch 8 and OpenSearch 2.
+
 ## Packages
 
 | Package | Contents |
@@ -922,6 +964,7 @@ speak, so 19c and 21c should work as well.
 | `caduceus/cockroach` | CockroachDB changefeeds as a `cdc.Source`: `ChangefeedSource`, `ChangefeedOptions` |
 | `caduceus/oracle` | Oracle Database: `Conn`, `Rows`, `Row`, `Tx`, `Config` and `ParseConfig`, `Number`, `Out`, `LogMinerSource`, TNS, TTC and the O5LOGON login |
 | `caduceus/oracle/stdlib` | the `database/sql` driver for Oracle, registered as `caduceus-oracle` |
+| `caduceus/elastic` | Elasticsearch and OpenSearch: `Client`, `Config` and `ParseConfig`, documents, `Bulk`, `Search`, `Scroll`, `KNN`, `SQL`, `Error` |
 | `caduceus/cdc` | the change data capture interface every database's source implements: `Source`, `Change`, `Position`, `Acker` |
 | `caduceus/gss` | Kerberos login, `wire.Config.NewGSS = gss.New`, and GSSAPI encryption with `gssencmode`; a module of its own, on gokrb5, so that only a program that asks for Kerberos downloads it |
 
@@ -937,6 +980,7 @@ MONGO_URL='mongodb://root:…@127.0.0.1:27017/' go test -race ./mongo/...  # Mon
 CASSANDRA_URL='cassandra://cassandra:…@127.0.0.1:9042' CASSANDRA_CDC_DIR=/var/lib/cassandra/cdc_raw go test -race ./cassandra/...  # Cassandra or ScyllaDB
 COCKROACH_URL='postgres://root@127.0.0.1:26257/defaultdb?sslmode=disable' go test -race ./cockroach/...  # CockroachDB
 ORACLE_URL='oracle://app:…@127.0.0.1:1521/FREEPDB1' ORACLE_LOGMINER_URL='oracle://system:…@127.0.0.1:1521/FREEPDB1' go test -race ./oracle/...  # Oracle
+ELASTIC_URL='http://elastic:…@127.0.0.1:9200' go test -race ./elastic/...  # Elasticsearch or OpenSearch
 ```
 
 Two more variables add tests that need more than one server. `POOLER_URL`
