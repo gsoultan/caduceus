@@ -234,10 +234,15 @@ func (e *Error) Error() string {
 	if code == "" {
 		code = e.Category
 	}
-	if code == "" {
-		return fmt.Sprintf("druid: HTTP %d: %s", e.Status, e.Message)
+	prefix := "druid: "
+	if e.Status != 0 {
+		// A task's failure has no HTTP status of its own.
+		prefix = fmt.Sprintf("druid: HTTP %d: ", e.Status)
 	}
-	return fmt.Sprintf("druid: HTTP %d: %s: %s", e.Status, code, e.Message)
+	if code == "" {
+		return prefix + e.Message
+	}
+	return prefix + code + ": " + e.Message
 }
 
 // ConnError is a request that got no answer.

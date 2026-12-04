@@ -386,7 +386,7 @@ jobs:
           curl -sfL https://archive.apache.org/dist/druid/31.0.0/apache-druid-31.0.0-bin.tar.gz | tar xz -C "$RUNNER_TEMP"
           cd "$RUNNER_TEMP/apache-druid-31.0.0"
           export JAVA_HOME="$JAVA_HOME_17_X64"
-          nohup ./bin/start-druid -m 6g > "$RUNNER_TEMP/druid.log" 2>&1 &
+          nohup ./bin/start-druid -m 8g > "$RUNNER_TEMP/druid.log" 2>&1 &
           for i in $(seq 1 180); do
             curl -sf -XPOST http://127.0.0.1:8888/druid/v2/sql -H 'Content-Type: application/json' \
               -d '{"query":"SELECT COUNT(*) FROM sys.servers WHERE server_type = '"'"'historical'"'"'"}' | grep -q '"EXPR\$0":1' && break
@@ -394,4 +394,10 @@ jobs:
           done
       - run: go test -race -count=1 ./druid/...
       - if: failure()
-        run: tail -100 "$RUNNER_TEMP/druid.log"
+        run: |
+          tail -100 "$RUNNER_TEMP/druid.log"
+          # The tasks' own logs say why a task failed.
+          for f in "$RUNNER_TEMP"/apache-druid-31.0.0/var/druid/indexing-logs/* "$RUNNER_TEMP"/apache-druid-31.0.0/var/druid/task/*/log; do
+            [ -f "$f" ] && { echo "== $f"; grep -E 'ERROR|Exception|Caused by' "$f" | head -40; }
+          done
+          tail -50 "$RUNNER_TEMP"/apache-druid-31.0.0/log/middleManager.log 2>/dev/null || true
