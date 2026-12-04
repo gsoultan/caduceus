@@ -4,6 +4,7 @@ package replication
 
 import (
 	"context"
+	"errors"
 	"strconv"
 	"testing"
 	"time"
@@ -67,12 +68,24 @@ func readTransactions(t *testing.T, slot, publication string, n int) []string {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
 	defer cancel()
-	walsender := liveConn(t, "database")
-	defer walsender.Close(context.Background())
 	args := PgoutputOptions{ProtoVersion: 1, Publications: []string{publication}}.Args()
-	if err := StartReplication(ctx, walsender, slot, 0, StartOptions{PluginArgs: args}); err != nil {
-		t.Fatal(err)
+	// The walsender of the read before ends after its client has gone, and
+	// holds the slot until it does: 55006, the slot is active, until then.
+	var walsender *wire.Conn
+	for {
+		walsender = liveConn(t, "database")
+		err := StartReplication(ctx, walsender, slot, 0, StartOptions{PluginArgs: args})
+		if err == nil {
+			break
+		}
+		_ = walsender.Close(context.Background())
+		var pgErr *wire.Error
+		if !errors.As(err, &pgErr) || pgErr.Code != "55006" || ctx.Err() != nil {
+			t.Fatal(err)
+		}
+		time.Sleep(50 * time.Millisecond)
 	}
+	defer walsender.Close(context.Background())
 	decoder := NewDecoder()
 	var ids []string
 	for done := 0; done < n; {

@@ -1,10 +1,10 @@
 // Copyright (c) 2026 Gembit Soultan Shirazi <gembit.soultan@gmail.com>. All rights reserved.
 
-package wire
+package saslprep
 
 import "unicode/utf8"
 
-// saslprep prepares a password for SCRAM as PostgreSQL does, in
+// Prepare prepares a password for SCRAM as PostgreSQL does, in
 // pg_saslprep, so that what the client hashes is what the server hashed when
 // the password was set: RFC 4013's SASLprep, with PostgreSQL's two
 // exceptions. A password that is not valid UTF-8, or that SASLprep
@@ -16,7 +16,7 @@ import "unicode/utf8"
 // which turns a full-width A into A and composes an e and a combining acute
 // into é; then prohibits control and private-use characters, code points
 // unassigned in Unicode 3.2, and right-to-left text mixed with left-to-right.
-func saslprep(password string) string {
+func Prepare(password string) string {
 	if ascii(password) || !utf8.ValidString(password) {
 		return password
 	}

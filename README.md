@@ -7,6 +7,12 @@ Package `caduceus/mysql` is a MySQL and MariaDB driver built the same way; see
 [MySQL and MariaDB](#mysql-and-mariadb). Package `caduceus/mssql` is one for
 SQL Server and Azure SQL; see [SQL Server](#sql-server). Package
 `caduceus/clickhouse` is one for ClickHouse; see [ClickHouse](#clickhouse).
+Package `caduceus/mongo` is one for MongoDB, change streams included; see
+[MongoDB](#mongodb). Package `caduceus/cassandra` is one for Apache Cassandra
+and ScyllaDB; see [Cassandra and ScyllaDB](#cassandra-and-scylladb). Package
+`caduceus/oracle` is one for Oracle Database,
+LogMiner change data capture included; see [Oracle](#oracle). Package
+`caduceus/cdc` is the change data capture interface they share.
 
 ```go
 import "github.com/gsoultan/caduceus"
@@ -45,6 +51,7 @@ err = conn.QueryRow(ctx, "SELECT name FROM users WHERE id = $1", 42).Scan(&name)
 | **Errors** | `*wire.Error` with the SQLSTATE and every field the server sends; classify by `SQLState()`, never by message text. `wire.SafeToRetry(err)` holds for what never reached the server: nothing of it was written, as for a busy or closed connection, a context already over, or arguments that do not fit, so running it again cannot run it twice. `wire.Timeout(err)` holds for a deadline, the context's or the socket's. A failed connect is a `*wire.ConnectError` naming host, port, user and database, never the password; a connection string that does not parse is `ErrInvalidConnString`, which never quotes it |
 | **database/sql** | package `stdlib` registers the driver `caduceus`: `sql.Open("caduceus", dsn)`, or `stdlib.OpenDB(config, options)` from a `wire.Config`. Arguments are bound as caduceus binds them, so a slice is an array and a `driver.Valuer` is called, nil pointer as NULL; `$1` placeholders, or a `caduceus.NamedArgs` as the only argument for `@name`, and `sql.Named` refused. Columns come back as `int64`, `float64`, `bool`, `[]byte`, `time.Time`, and otherwise PostgreSQL's text as a `string` (numeric, uuid, interval, json, arrays). `BeginTx` maps the isolation levels PostgreSQL has and refuses the rest; `DB.Prepare` prepares on the server and `Stmt.Close` deallocates there. A connection the server ended while idle is found by `CheckConn` before it is handed out, so the caller gets a fresh one rather than the error. `sql.Conn.Raw` gives the `*caduceus.Conn` underneath, for COPY and batches |
 | **Logical replication** | package `replication`: `ParseMessage` for every pgoutput message of protocol 1 to 4 (streamed, two-phase, origin, logical messages), XLogData, keepalives, `SendStandbyStatusUpdate`, LSNs, and the walsender commands `IdentifySystem`, `CreateReplicationSlot`, `DropReplicationSlot`, `ReadReplicationSlot`, `TimelineHistoryFile` and `StartReplication`, with `PgoutputOptions` for the plugin arguments. A `Decoder` turns the messages into row changes: `Decode` as maps of strings, refusing streamed and two-phase transactions with `ErrUnsupportedMessage` rather than misreading them, and `DecodeEvent` as positional columns aliasing the record, allocating nothing, following streamed transactions (protocol 2 to 4) chunk by chunk with their subtransaction aborts, and naming each column's type in `Relation.Types` for binary values; and `Decoder.CommitEnd` is the one position safe to confirm once a transaction's changes are handled: a change's own record position is not, because pgoutput sends transactions in commit order. Slot names are checked against `ValidSlotName`, literals go through the replication grammar's `QuoteLiteral`. `BaseBackup` takes a physical base backup with `BASE_BACKUP` (PostgreSQL 15 and later), on a `replication=true` connection: every option (label, fast checkpoint, WAL, rate limit, tablespace map, checksums, manifest, server-side gzip, lz4 or zstd, target `client`, `server` or `blackhole`, progress), each archive and the manifest written to an `io.WriteCloser` the caller opens for it, and the start and end positions and tablespaces returned. A writer that fails cancels the backup on the server instead of reading it through, and leaves the connection usable. |
+| **CDC** | `replication.NewSource` reads a logical replication slot through pgoutput as a `cdc.Source` and `cdc.Acker`: inserts, updates, deletes and truncates with values decoded to Go types, the key from the replica identity, and the commit LSN as the `Position` of each transaction's last change. `Ack` confirms a position in the standby status updates the source sends on its own, so the server can recycle WAL; `SourceOptions` creates the slot (temporary if asked) and resumes from a position. |
 
 ### Transactions
 
@@ -584,6 +591,7 @@ err = conn.QueryRow(ctx, "SELECT name FROM users WHERE id = ?", 42).Scan(&name)
 | **database/sql** | `sql.Open("caduceus-mysql", dsn)` or `sql.OpenDB(stdlib.NewConnector(config))`. From Go 1.27 the driver implements `driver.RowsColumnScanner`, so database/sql hands each destination to the driver, which decodes into it directly instead of boxing every value into a `driver.Value`: a row of an int, a string, a time and a float costs one allocation, the string, where it costs nearly five through go-sql-driver. `sql.Conn.Raw` gives the `*mysql.Conn` |
 | **Errors** | `*mysql.Error` with the error code and SQLSTATE, and constants for the codes callers branch on, such as `ErrCodeDuplicateEntry` and `ErrCodeDeadlock`; classify by code, never by message |
 | **Bounded** | a packet is held to `maxAllowedPacket` (64 MiB) and a result to 65,535 columns, so a hostile server cannot make the driver allocate without limit; every parser of what comes off the network is fuzzed |
+| **Binary log (CDC)** | `Conn.StartBinlogDump` makes the connection a replica: `COM_REGISTER_SLAVE`, then `COM_BINLOG_DUMP` from a file and position or `COM_BINLOG_DUMP_GTID` from a MySQL GTID set (MariaDB's GTID position through `@slave_connect_state`), with heartbeats and a non-blocking mode that ends at the last event. `Conn.ReadBinlogEvent` returns each event. Package `caduceus/mysql/binlog` decodes them with no connection of its own, as package `replication` does for PostgreSQL: a `Decoder` verifies and strips CRC32 checksums, follows rotations, and returns typed events (format description, rotate, query, XID, table map, rows, MySQL and MariaDB GTIDs, heartbeats, rows queries). Rows events of both versions become `Before` and `After` images, a Go value per column: every integer signed or unsigned, floats, `DECIMAL` exact as text, every temporal type in the server's text form with its fraction, strings and bytes told apart by collation, `ENUM` and `SET` by label, `BIT`, `GEOMETRY`, and MySQL's binary `JSON` turned back into JSON text. With `binlog_row_metadata=FULL` a `Table` names its columns and primary key. `Decoder.Position` and `Decoder.GTIDSet` move only when a transaction ends, so either resumes a new stream without replaying or skipping half of one. Compressed transactions, partial JSON updates and MariaDB's compressed events are refused with `ErrUnsupported` rather than misread. `mysql.ConnectCDC` reads the same stream as a `cdc.Source`: inserts, updates, deletes, `TRUNCATE` and DDL as `cdc.Change`s with values by column name and the primary key, names and keys read from `information_schema` when the log does not carry them, and on the last change of each transaction a `Position`, a file and offset or a GTID set, that resumes after it |
 
 Not yet: `LOAD DATA LOCAL INFILE` (refused, and not offered to the server),
 compression, server-side cursors, and the `client_ed25519`, PAM and GSSAPI
@@ -646,7 +654,7 @@ err = conn.QueryRow(ctx, "SELECT name FROM users WHERE id = @p1", 42).Scan(&name
 | :--- | :--- |
 | **Connect** | go-mssqldb's `sqlserver://` URL and the ADO.NET `server=host,1433;user id=…;password=…` form, so a program can switch drivers without rewriting its configuration. SQL Server logins. `encrypt=true` puts the whole connection under TLS, `false` (the default) the login alone, so the password never crosses the network in the clear, and `disable` nothing; the server's certificate is verified, even for the login alone, unless `TrustServerCertificate=true`, as a self-signed one needs, and `Config.TLS` takes any `*tls.Config`. TLS rides inside the PRELOGIN packets as the protocol has it. The packet size asked for is 32,767, which saves a header and a read for every 4 KiB of a large result. A named instance needs its port: the driver does not ask the browser service |
 | **Query** | `Exec`, `Query`, `QueryRow`; arguments are `@p1`, `@p2` and so on, or `mssql.NamedArg` (`sql.Named` through database/sql). Without arguments, one SQL batch. With them, the statement is prepared with `sp_prepexec`, which runs it in the same round trip, and kept in an LRU cache of 256, so every later run is `sp_execute` on the handle: the SQL text not sent again, the arguments bound by the server and never interpolated. go-mssqldb sends `sp_executesql` with the text every time. A statement the cache lets go of is unprepared at the head of the next RPC, at no round trip of its own; one the server has dropped is prepared again and run once more. `statementCacheCapacity=-1` keeps nothing and runs `sp_executesql`. The column descriptions the server repeats with every execution are compared, not parsed again |
-| **Types** | every type: the integers, `bit`, `real` and `float`, `decimal` and `numeric` to 38 digits, `money`, `date`, `time`, `datetime`, `smalldatetime`, `datetime2`, `datetimeoffset`, `char`, `varchar`, `nchar`, `nvarchar`, `text`, `ntext`, `binary`, `varbinary`, `image`, the `(max)` types in chunks, `uniqueidentifier`, `xml` and `sql_variant`. `varchar` in a code page 1252 collation, the default, or a `_UTF8` one is read as text; another code page is refused rather than misread. Arguments: the Go integers (`bigint`, an `int32` as `int`, a `uint64` beyond `int64` as `decimal(20,0)`), floats, `bool`, `string` (`nvarchar(4000)` or `nvarchar(max)`), `[]byte`, `time.Time` (`datetime2(7)`, wall time in `Config.Location`), `nil`, any `driver.Valuer`, pointers, and types defined over a basic kind |
+| **Types** | every type: the integers, `bit`, `real` and `float`, `decimal` and `numeric` to 38 digits, `money`, `date`, `time`, `datetime`, `smalldatetime`, `datetime2`, `datetimeoffset`, `char`, `varchar`, `nchar`, `nvarchar`, `text`, `ntext`, `binary`, `varbinary`, `image`, the `(max)` types in chunks, `uniqueidentifier`, `xml` and `sql_variant`. `varchar` in a code page 1252 collation, the default, or a `_UTF8` one is read as text; another code page is refused rather than misread. Arguments: the Go integers (`bigint`, an `int32` as `int`, a `uint64` beyond `int64` as `decimal(20,0)`), floats, `bool`, `string` (`nvarchar(4000)` or `nvarchar(max)`), `[]byte`, `time.Time` (`datetime2(7)`, wall time in `Config.Location`), `mssql.DateTimeOffset` (`datetimeoffset(7)` with the value's own offset, as go-mssqldb sends every `time.Time`), `nil`, any `driver.Valuer`, pointers, and types defined over a basic kind |
 | **Results** | `Scan` into the integers, floats, `string`, `[]byte`, `sql.RawBytes`, `bool`, `time.Time`, `any`, the `sql.Null` types, any `sql.Scanner`, a pointer to any of those for NULL, and types defined over a basic kind. Reading a row allocates nothing but the strings and byte slices the caller asks for. `NextResultSet` for a batch that returns several results. An error in the middle of the rows is `Err`'s |
 | **Collect** | `CollectRows`, `AppendRows`, `CollectOneRow`, `CollectExactlyOneRow`, `ForEachRow`; rows into scalars (`RowTo`), maps (`RowToMap`) and structs by name or position (`RowToStructByName`, `…ByNameLax`, `…ByPos`, and `RowToAddrOf…` for pointers), matched as package caduceus matches them: a `db` tag exactly, a Go name without regard to case or underscores, embedded structs flattened, the match derived once per struct and set of columns |
 | **Transactions** | `Begin`, `BeginTx` with an isolation level, `SNAPSHOT` among them; the level outlives a transaction in SQL Server, so it is set back to `READ COMMITTED` in the same round trip as the `COMMIT`. The `BEGIN TRANSACTION` goes at the head of the transaction's first statement when that is a batch, costing no round trip; an RPC cannot carry it and is preceded by it. A first statement that does not compile leaves the transaction to begin with the next. A transaction that runs nothing sends nothing. A transaction the server rolls back on its own, under `XACT_ABORT` or in a deadlock, stays rolled back: every later call in it, `Commit` too, returns `ErrTxAborted`, so nothing after the failure runs outside it. `Rollback` is safe to defer, and quiet for a transaction the server already aborted. `BeginFunc` and `BeginTxFunc` run a function in a transaction, committing on nil and rolling back on an error or a panic |
@@ -656,6 +664,7 @@ err = conn.QueryRow(ctx, "SELECT name FROM users WHERE id = @p1", 42).Scan(&name
 | **Tracing** | `Config.Tracer` takes a `QueryTracer`, told when each statement `Exec`, `Query` and `QueryRow` run starts and ends, with the SQL, a copy of its arguments, the rows changed and the error; a query ends when its rows do, and the context a start returns is the one the statement runs in. A transaction's own `COMMIT` and `ROLLBACK` are not traced. Without a tracer it costs nothing |
 | **database/sql** | `sql.Open("caduceus-sqlserver", dsn)` or `sql.OpenDB(stdlib.NewConnector(config))`, with `driver.RowsColumnScanner`, so a value is decoded into its destination without a `driver.Value` in between. The session is reset whenever database/sql hands the connection to a new caller. `sql.Conn.Raw` gives the `*mssql.Conn` |
 | **Errors** | `*mssql.Error` with the error number, state and severity, and constants for the numbers callers branch on, such as `ErrNumDuplicateKey` and `ErrNumDeadlock`; classify by number, never by message |
+| **CDC** | `NewCDCSource` reads change data capture as a `cdc.Source`, polling `cdc.fn_cdc_get_all_changes_<instance>` for every capture instance (or those named) and merging them in commit order: inserts, updates with their old values, deletes, the key from the instance's index columns, and DDL from `cdc.ddl_history`. Each transaction's commit LSN is its `TxID` and, on its last change, the `Position` a new source resumes after. CDC must be on for the database and tables, with SQL Server Agent running the capture job |
 | **Bounded** | a value is held to `maxValueSize` (256 MiB), a `(max)` value's chunks included, so a hostile server cannot make the driver allocate without limit; the reply parser and the connection string are fuzzed |
 
 Not yet: Windows and Azure AD logins, named instances through the browser
@@ -772,6 +781,125 @@ CLICKHOUSE_DSN='clickhouse://default:…@127.0.0.1:9000/default' \
   go test -run='^$' -bench=ClickHouse ./benchmarks
 ```
 
+## MongoDB
+
+Package `caduceus/mongo` is a MongoDB driver built the same way: from the
+protocol up, standard library only, in the same module. `caduceus/mongo/bson`
+is its BSON: `D`, `M`, `A`, structs with `bson` tags, every BSON type
+including `Decimal128`, `Raw` for reading a document in place, and Extended
+JSON.
+
+```go
+import (
+	"github.com/gsoultan/caduceus/mongo"
+	"github.com/gsoultan/caduceus/mongo/bson"
+)
+
+client, err := mongo.Connect(ctx, "mongodb://app:secret@db1,db2,db3/?replicaSet=rs0")
+if err != nil {
+	return err
+}
+defer client.Disconnect(ctx)
+
+users := client.Database("shop").Collection("users")
+res, err := users.InsertOne(ctx, User{Name: "ada"})
+err = users.FindOne(ctx, bson.D{{"_id", res.InsertedID}}).Decode(&user)
+```
+
+| | |
+| :--- | :--- |
+| **Connect** | `mongodb://` and `mongodb+srv://` (SRV and TXT records), TLS with `tlsCAFile`, `tlsCertificateKeyFile` and its password, SCRAM-SHA-256 with SASLprep, SCRAM-SHA-1, PLAIN (LDAP) and MONGODB-X509; zlib compression. An option caduceus does not know is refused rather than ignored. MongoDB 4.2 and later |
+| **Topology** | standalone, replica set and sharded cluster, followed as the SDAM spec says: a monitor per server, members discovered from the seeds, a stale primary ignored by its election id. Read preferences `primary` … `nearest` with tag sets, `maxStalenessSeconds` and the latency window. A pool per server, cleared on a failover |
+| **CRUD** | `InsertOne`, `InsertMany`, `UpdateOne`, `UpdateMany`, `UpdateByID`, `ReplaceOne`, `DeleteOne`, `DeleteMany`, `Find`, `FindOne`, `FindOneAndUpdate`, `FindOneAndReplace`, `FindOneAndDelete`, `CountDocuments`, `EstimatedDocumentCount`, `Distinct`, `Aggregate`, `BulkWrite` (ordered or not), indexes, `RunCommand`. Inserts are sent as OP_MSG document sequences, split to the server's batch and message limits |
+| **Sessions** | every operation in a session, implicit or the one `NewSessionContext` carries; causal consistency, snapshot reads, `$clusterTime` gossip |
+| **Transactions** | `StartTransaction`, `CommitTransaction`, `AbortTransaction`, and `WithTransaction`, which retries on `TransientTransactionError` and the commit on `UnknownTransactionCommitResult` |
+| **Retries** | retryable writes and reads, once, after a network error or a failover |
+| **Change streams** | `Watch` on a collection, a database or the deployment, with full documents and pre-images, resuming by itself from its last resume token |
+| **CDC** | `Client.NewCDCSource` reads change streams as a `cdc.Source`: each change with its key, before and after, and a `Position` to resume from |
+
+## Cassandra and ScyllaDB
+
+Package `caduceus/cassandra` is an Apache Cassandra and ScyllaDB driver built
+the same way: version 4 of the native protocol, standard library only, in the
+same module.
+
+```go
+import "github.com/gsoultan/caduceus/cassandra"
+
+s, err := cassandra.Connect(ctx, "cassandra://app:secret@10.0.0.1,10.0.0.2/shop?local_dc=dc1")
+if err != nil {
+	return err
+}
+defer s.Close()
+
+id := cassandra.RandomUUID()
+err = s.Exec(ctx, "INSERT INTO users (id, name) VALUES (?, ?)", id, "Ada")
+var name string
+err = s.QueryRow(ctx, "SELECT name FROM users WHERE id = ?", id).Scan(&name)
+```
+
+| | |
+| :--- | :--- |
+| **Cluster** | the nodes found in `system.peers` and followed through the topology and status events the server pushes; up to 32,768 requests multiplexed over each connection; `local_dc` for a data center aware choice of node; token-aware routing, the partition key a statement binds hashed with Murmur3 to reach a replica; reads, and writes marked idempotent, fall over to the next node |
+| **Query** | `Exec`, `Query`, `QueryRow`, `ExecBatch` (logged, unlogged, counter); a statement with arguments is prepared once per connection and executed by its id, prepared again when a node forgets it; paging as `Next` reaches the end of each page; consistency, serial consistency and timestamps per statement |
+| **Types** | every CQL type: collections, user-defined types, tuples, `duration`, `varint`, `decimal`, and Cassandra 5.0's `vector` |
+| **CDC** | `NewCommitLogSource` reads Apache Cassandra's change data capture as a `cdc.Source`: the commit log segments a node with `cdc_enabled` links into `cdc_raw`, read up to what the index file says is synced, every write to a table `WITH cdc = true`: inserts, updates with the columns set and set to null, collection elements added or the whole collection replaced, row, range and partition deletions. Commit log versions 6 to 8 (Cassandra 3.0 to 5.0), uncompressed or LZ4, Snappy or Deflate. It runs beside the node, one source per node; each change carries a position to resume from, and `Ack` with `Delete` removes the segments read, so that `cdc_raw` does not fill. `NewScyllaCDCSource` reads ScyllaDB's CDC log tables, with pre- and post-images when the table has them, following the CDC generations and their streams |
+
+CI tests against Cassandra 4.1 and 5.0 and ScyllaDB 6.2.
+
+## CockroachDB
+
+CockroachDB speaks PostgreSQL's protocol, so `caduceus` itself is its driver.
+Package `caduceus/cockroach` adds its change data capture:
+`NewChangefeedSource` runs a sinkless changefeed (`EXPERIMENTAL CHANGEFEED
+FOR`) on a connection of its own and reads it as a `cdc.Source`. It asks for
+before images, commit timestamps and resolved timestamps, holds changes
+until a resolved timestamp covers them, and hands them on in commit order:
+inserts, updates with `Before` and `After`, deletes with `Before`, the key
+from the primary key, and the changes of one transaction under one `TxID`.
+Each resolved timestamp is the `Position` of the last change it covers, so a
+source resumed from it reads each change once. Values keep their JSON
+form, with numbers as `json.Number` so that a `DECIMAL` or an `INT8` keeps
+its digits. `InitialScan` emits the tables' rows first; `Cursor` starts at a
+past time. A broken feed is started again from the last resolved timestamp.
+Rangefeeds must be on (`kv.rangefeed.enabled`). CI tests against
+CockroachDB 24.3 and 25.2.
+
+## Oracle
+
+Package `caduceus/oracle` is an Oracle Database driver built the same way: the
+TNS and TTC protocols from the wire up, standard library only, in the same
+module. There is no Oracle client, no Instant Client and no cgo.
+`caduceus/oracle/stdlib` is its `database/sql` driver.
+
+```go
+import "github.com/gsoultan/caduceus/oracle"
+
+conn, err := oracle.Connect(ctx, "oracle://app:secret@db:1521/ORCLPDB1")
+if err != nil {
+	return err
+}
+defer conn.Close(ctx)
+
+var name string
+err = conn.QueryRow(ctx, "SELECT name FROM users WHERE id = :1", 42).Scan(&name)
+```
+
+| | |
+| :--- | :--- |
+| **Connect** | `oracle://user:password@host:1521/service`, or `?sid=` for a SID; `role=sysdba` or `sysoper`; `tls=true` (or `insecure`) with `tls_server_name`, and `Config.TLS` for any `*tls.Config`; `connect_timeout`, `prefetch_rows`, `program`. Listener redirects are followed. Native network encryption is negotiated off. The O5LOGON login with the 11g (6949) and 12c (18453, PBKDF2-SHA512) verifiers; the password never crosses the network |
+| **Query** | `Exec`, `Query`, `QueryRow`; arguments are `:1`, `:2` or `:name`, bound by the server and never interpolated, or `oracle.NamedArg` (`sql.Named` through database/sql). Rows are prefetched, 256 at a time by default, the first batch in the same round trip as the execute. Cursors are closed at the head of the next call, at no round trip of their own |
+| **Types** | `VARCHAR2`, `NVARCHAR2`, `CHAR`, `NCHAR`, `LONG`; `NUMBER` as `int64` when it fits and as `oracle.Number`, its exact decimal text, when it does not; `BINARY_FLOAT`, `BINARY_DOUBLE`; `DATE`, `TIMESTAMP`, `WITH TIME ZONE` (its offset kept) and `WITH LOCAL TIME ZONE`; `INTERVAL DAY TO SECOND` as `time.Duration` and `YEAR TO MONTH` as `oracle.IntervalYM`; `RAW`, `LONG RAW`; `CLOB`, `NCLOB` and `BLOB` read in full in the same fetch and bound from a string or `[]byte` of any size; `ROWID`, `UROWID`; 23ai `BOOLEAN`. Character sets AL32UTF8, UTF8, AL16UTF16, US7ASCII, WE8ISO8859P1 and WE8MSWIN1252 |
+| **PL/SQL** | anonymous blocks and procedure calls, with `oracle.Out` (`sql.Out` through database/sql) for OUT and IN OUT arguments |
+| **Transactions** | `Begin`, `BeginTx` with `READ COMMITTED`, `SERIALIZABLE` or read only; `BeginFunc` commits on nil and rolls back on an error or a panic. Outside a transaction each statement commits |
+| **Cancellation** | a context that ends during a call closes the connection, since TTC has no cancel the driver can rely on; the call returns the context's error |
+| **Errors** | `*oracle.Error` with the ORA- code, message and the position in the statement; `oracle.IsCode(err, oracle.CodeUniqueViolation)` and the other constants |
+| **database/sql** | `sql.Open("caduceus-oracle", dsn)` or `sql.OpenDB(stdlib.NewConnector(config))`, with column types, precision and scale. `sql.Conn.Raw` gives the `*oracle.Conn` |
+| **CDC** | `NewLogMinerSource` reads committed changes through LogMiner as a `cdc.Source`: inserts, updates with their old values, deletes, the key from the primary key, `TRUNCATE` and DDL. Only committed transactions are emitted, in commit order, with rolled-back statements and savepoints left out. Large values written in the same statement are folded into it. A CDB root or non-CDB adds the online and archived logs itself; in a PDB, `LogMinerOptions.PDB` mines it in place. Each change's `Position` is a restart SCN and a commit SCN, so a new source resumes from the last one it acknowledged without repeating or losing a transaction. Needs supplemental logging and `LOGMINING`; archive log mode to resume across log switches |
+
+CI tests against Oracle 23ai Free. The protocol is the one 12.2 and later
+speak, so 19c and 21c should work as well.
+
 ## Packages
 
 | Package | Contents |
@@ -783,10 +911,18 @@ CLICKHOUSE_DSN='clickhouse://default:…@127.0.0.1:9000/default' \
 | `caduceus/stdlib` | the `database/sql` driver, registered as `caduceus` |
 | `caduceus/mysql` | MySQL and MariaDB: `Conn`, `Pool`, `Rows`, `Row`, `Tx`, `Config` and `ParseConfig`, `CollectRows` and the `RowTo…` functions, `QueryTracer`, the client/server protocol, its logins, and both result protocols |
 | `caduceus/mysql/stdlib` | the `database/sql` driver for MySQL and MariaDB, registered as `caduceus-mysql` |
+| `caduceus/mysql/binlog` | binary log decoding for change data capture: events, row images, GTID sets, positions |
 | `caduceus/mssql` | SQL Server and Azure SQL: `Conn`, `Pool`, `Rows`, `Row`, `Tx`, `Config` and `ParseConfig`, `CollectRows` and the `RowTo…` functions, `QueryTracer`, TDS 7.4, its TLS and login, and every data type |
 | `caduceus/mssql/stdlib` | the `database/sql` driver for SQL Server, registered as `caduceus-sqlserver` |
 | `caduceus/clickhouse` | ClickHouse: `Conn`, `Pool`, `Rows`, `Row`, `Batch`, `Config` and `ParseConfig`, `CollectRows` and the `RowTo…` functions, `QueryTracer`, the native protocol and its column types |
 | `caduceus/clickhouse/stdlib` | the `database/sql` driver for ClickHouse, registered as `caduceus-clickhouse` |
+| `caduceus/mongo` | MongoDB: `Client`, `Database`, `Collection`, `Cursor`, `Session`, `ChangeStream`, `Config` and `ParseConfig`, `CommandTracer`, OP_MSG, its logins, topology and server selection |
+| `caduceus/mongo/bson` | BSON: `Marshal`, `Unmarshal`, `D`, `M`, `A`, `Raw`, `ObjectID`, `Decimal128` and the other BSON types, Extended JSON |
+| `caduceus/cassandra` | Apache Cassandra and ScyllaDB: `Session`, `Iter`, `Row`, `Batch`, `Config` and `ParseConfig`, `UUID`, `Decimal`, `Duration`, `CommitLogSource`, `ScyllaCDCSource`, the native protocol, version 4 |
+| `caduceus/cockroach` | CockroachDB changefeeds as a `cdc.Source`: `ChangefeedSource`, `ChangefeedOptions` |
+| `caduceus/oracle` | Oracle Database: `Conn`, `Rows`, `Row`, `Tx`, `Config` and `ParseConfig`, `Number`, `Out`, `LogMinerSource`, TNS, TTC and the O5LOGON login |
+| `caduceus/oracle/stdlib` | the `database/sql` driver for Oracle, registered as `caduceus-oracle` |
+| `caduceus/cdc` | the change data capture interface every database's source implements: `Source`, `Change`, `Position`, `Acker` |
 | `caduceus/gss` | Kerberos login, `wire.Config.NewGSS = gss.New`, and GSSAPI encryption with `gssencmode`; a module of its own, on gokrb5, so that only a program that asks for Kerberos downloads it |
 
 ## Testing
@@ -794,9 +930,13 @@ CLICKHOUSE_DSN='clickhouse://default:…@127.0.0.1:9000/default' \
 ```bash
 go test -race ./...                                   # no database needed
 DATABASE_URL='postgres://…' go test -race ./...       # adds the live tests
-MYSQL_URL='mysql://root:…@127.0.0.1:3306/app' go test -race ./mysql/...  # MySQL or MariaDB
+MYSQL_URL='mysql://root:…@127.0.0.1:3306/app' go test -race ./mysql/...  # MySQL or MariaDB; the binlog tests need log_bin and binlog_format=ROW
 MSSQL_URL='sqlserver://sa:…@127.0.0.1:1433?TrustServerCertificate=true' go test -race ./mssql/...  # SQL Server
 CLICKHOUSE_URL='clickhouse://default:…@127.0.0.1:9000/default' go test -race ./clickhouse/...  # ClickHouse
+MONGO_URL='mongodb://root:…@127.0.0.1:27017/' go test -race ./mongo/...  # MongoDB; a replica set for transactions and change streams
+CASSANDRA_URL='cassandra://cassandra:…@127.0.0.1:9042' CASSANDRA_CDC_DIR=/var/lib/cassandra/cdc_raw go test -race ./cassandra/...  # Cassandra or ScyllaDB
+COCKROACH_URL='postgres://root@127.0.0.1:26257/defaultdb?sslmode=disable' go test -race ./cockroach/...  # CockroachDB
+ORACLE_URL='oracle://app:…@127.0.0.1:1521/FREEPDB1' ORACLE_LOGMINER_URL='oracle://system:…@127.0.0.1:1521/FREEPDB1' go test -race ./oracle/...  # Oracle
 ```
 
 Two more variables add tests that need more than one server. `POOLER_URL`

@@ -12,6 +12,8 @@ import (
 	"crypto/x509"
 	"encoding/base64"
 	"fmt"
+
+	"github.com/gsoultan/caduceus/internal/saslprep"
 	"hash"
 	"strconv"
 	"strings"
@@ -79,7 +81,7 @@ func (c *scramClient) final(serverFirst []byte) ([]byte, error) {
 		return nil, ErrSCRAM
 	}
 
-	salted, err := pbkdf2.Key(sha256.New, saslprep(c.password), salt, iterations, sha256.Size)
+	salted, err := pbkdf2.Key(sha256.New, saslprep.Prepare(c.password), salt, iterations, sha256.Size)
 	if err != nil {
 		return nil, err
 	}

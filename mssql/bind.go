@@ -113,6 +113,10 @@ func (b *binder) value(arg any, loc *time.Location) error {
 		b.string(v)
 	case []byte:
 		b.bytes(v)
+	case DateTimeOffset:
+		b.decl = append(b.decl, "datetimeoffset(7)"...)
+		b.params = append(b.params, typeDateTimeOffN, 7, 10)
+		b.params = appendDateTimeOffset(b.params, time.Time(v))
 	case time.Time:
 		b.decl = append(b.decl, "datetime2(7)"...)
 		b.params = append(b.params, typeDateTime2N, 7, 8)

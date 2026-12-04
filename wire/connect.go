@@ -15,6 +15,8 @@ import (
 	"sort"
 	"strconv"
 	"time"
+
+	"github.com/gsoultan/caduceus/internal/sockio"
 )
 
 // Authentication request codes, the first four bytes of an 'R' message.
@@ -132,6 +134,7 @@ func connect(ctx context.Context, config *Config, tlsConfig *tls.Config, version
 		_ = netConn.Close()
 		return nil, err
 	}
+	netConn = sockio.Wrap(netConn)
 
 	// A context ending mid-login has to interrupt a read already blocked, and a
 	// deadline in the past is how a connection is told to.
@@ -188,6 +191,11 @@ func (c *Conn) login(ctx context.Context, tlsConfig *tls.Config) error {
 	}
 	auth := authenticator{ctx: ctx, conn: c, policy: policy, gssEncrypted: encrypted}
 	asked := c.protocol
+	if asked > Protocol30 {
+		if err := c.foreignReply(); err != nil {
+			return err
+		}
+	}
 	c.loggingIn = true
 	defer func() { c.loggingIn = false }()
 	for i := range maxLoginMessages {
@@ -220,6 +228,26 @@ func (c *Conn) login(ctx context.Context, tlsConfig *tls.Config) error {
 		}
 	}
 	return violation("more than %d messages before ReadyForQuery", maxLoginMessages)
+}
+
+// foreignReply checks that the first byte answering a startup packet that
+// asked for more than 3.0 begins a message a server sends at startup. A
+// server that shares its port with other protocols and tells them apart by
+// the startup packet, as CockroachDB does, hands a version it does not know
+// to another one, HTTP/2 in CockroachDB's case: that is a refusal of the
+// version, and 3.0 is asked for once more.
+func (c *Conn) foreignReply() error {
+	if err := c.fill(1); err != nil {
+		return err
+	}
+	switch c.rbuf[c.rpos] {
+	case MsgAuthentication, MsgErrorResponse, MsgNegotiateProtocol:
+		return nil
+	}
+	return &versionRefusal{asked: c.protocol, failure: &Error{
+		Severity: "FATAL", Code: "08P01",
+		Message: fmt.Sprintf("the server answered protocol %s with something other than PostgreSQL's protocol", c.protocol),
+	}}
 }
 
 // startupError is the server's error answering the startup packet. As the
