@@ -11,6 +11,9 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"slices"
+	"strconv"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -38,6 +41,13 @@ type conn struct {
 	inFlight atomic.Int32
 	done     chan struct{}
 	onEvent  func(frame)
+
+	// Set by dial, before the connection is shared, and only read after.
+	compress bool      // requests go compressed
+	shard    int       // the ScyllaDB shard the connection is served by, -1 if none
+	sharding *sharding // how ScyllaDB splits the node into shards, nil if it does not
+	lwtMask  int32     // the prepared metadata flag ScyllaDB marks a lightweight transaction with
+	tablets  bool      // ScyllaDB tells where a tablet lives when a request misses
 }
 
 type prepareCall struct {
@@ -51,17 +61,29 @@ type prepared struct {
 	id     []byte
 	params metadata
 	result metadata
+	// keyspace and table are those of its markers, or else of its columns.
+	keyspace, table string
+	lwt             bool // ScyllaDB marked it a lightweight transaction
 }
 
 // dial connects to addr, says STARTUP, logs in, and sets the keyspace.
 func dial(ctx context.Context, addr string, config *Config, keyspace string) (*conn, error) {
+	return dialFrom(ctx, addr, addr, 0, config, keyspace)
+}
+
+// dialFrom connects to target from a local port, any if 0: a shard-aware
+// port of addr, the node, picks the shard by it.
+func dialFrom(ctx context.Context, addr, target string, localPort int, config *Config, keyspace string) (*conn, error) {
 	if config.ConnectTimeout > 0 {
 		var cancel context.CancelFunc
 		ctx, cancel = context.WithTimeout(ctx, config.ConnectTimeout)
 		defer cancel()
 	}
 	d := net.Dialer{KeepAlive: 30 * time.Second}
-	nc, err := d.DialContext(ctx, "tcp", addr)
+	if localPort != 0 {
+		d.LocalAddr = &net.TCPAddr{Port: localPort}
+	}
+	nc, err := d.DialContext(ctx, "tcp", target)
 	if err != nil {
 		return nil, &connError{addr: addr, err: err}
 	}
@@ -92,6 +114,7 @@ func dial(ctx context.Context, addr string, config *Config, keyspace string) (*c
 		prepared: map[string]*prepareCall{},
 		streams:  make(chan int16, streams),
 		done:     make(chan struct{}),
+		shard:    -1,
 	}
 	for i := range streams {
 		c.streams <- int16(i)
@@ -110,13 +133,55 @@ func dial(ctx context.Context, addr string, config *Config, keyspace string) (*c
 	return c, nil
 }
 
+// startup asks what the node supports, then says STARTUP with the
+// extensions of those the driver uses, and logs in.
 func (c *conn) startup(ctx context.Context) error {
-	var w writer
-	w.stringMap(map[string]string{"CQL_VERSION": "3.0.0", "DRIVER_NAME": "caduceus"})
-	f, err := c.roundTrip(ctx, opStartup, w.b)
+	f, err := c.roundTrip(ctx, opOptions, nil)
 	if err != nil {
 		return err
 	}
+	if f.opcode != opSupported {
+		return fmt.Errorf("cassandra: unexpected opcode 0x%02x to OPTIONS", f.opcode)
+	}
+	r := reader{b: f.body}
+	supported := r.stringMultimap()
+	if r.err != nil {
+		return r.err
+	}
+	options := map[string]string{"CQL_VERSION": "3.0.0", "DRIVER_NAME": "caduceus"}
+	compress := false
+	switch c.config.Compression {
+	case "":
+	case "lz4":
+		if !slices.ContainsFunc(supported["COMPRESSION"], func(s string) bool { return strings.EqualFold(s, "lz4") }) {
+			return fmt.Errorf("cassandra: %s does not support lz4 compression", c.addr)
+		}
+		options["COMPRESSION"] = "lz4"
+		compress = true
+	default:
+		return fmt.Errorf("cassandra: unknown compression %q", c.config.Compression)
+	}
+	c.shard, c.sharding = parseSharding(supported)
+	if v := first(supported["SCYLLA_LWT_ADD_METADATA_MARK"]); v != "" {
+		if mask, ok := strings.CutPrefix(v, "LWT_OPTIMIZATION_META_BIT_MASK="); ok {
+			if m, err := strconv.ParseUint(mask, 10, 32); err == nil && m != 0 {
+				options["SCYLLA_LWT_ADD_METADATA_MARK"] = v
+				c.lwtMask = int32(uint32(m))
+			}
+		}
+	}
+	if _, ok := supported["TABLETS_ROUTING_V1"]; ok && !c.config.DisableTokenAware {
+		options["TABLETS_ROUTING_V1"] = ""
+		c.tablets = true
+	}
+	var w writer
+	w.stringMap(options)
+	f, err = c.roundTrip(ctx, opStartup, w.b)
+	if err != nil {
+		return err
+	}
+	// Every frame after STARTUP goes compressed.
+	c.compress = compress
 	switch f.opcode {
 	case opReady:
 		return nil
@@ -171,6 +236,11 @@ func (c *conn) use(ctx context.Context, keyspace string) error {
 // roundTrip sends a request and waits for its response. A server error is
 // returned as *Error, a failure of the connection as *connError.
 func (c *conn) roundTrip(ctx context.Context, opcode byte, body []byte) (frame, error) {
+	return c.roundTripFlags(ctx, 0, opcode, body)
+}
+
+// roundTripFlags sends a request with header flags, such as tracing.
+func (c *conn) roundTripFlags(ctx context.Context, flags byte, opcode byte, body []byte) (frame, error) {
 	var stream int16
 	select {
 	case stream = <-c.streams:
@@ -191,7 +261,7 @@ func (c *conn) roundTrip(ctx context.Context, opcode byte, body []byte) (frame, 
 	c.inFlight.Add(1)
 	defer c.inFlight.Add(-1)
 
-	if err := c.write(ctx, stream, opcode, body); err != nil {
+	if err := c.write(ctx, flags, stream, opcode, body); err != nil {
 		c.close(err)
 		return frame{}, &connError{addr: c.addr, err: err}
 	}
@@ -215,13 +285,21 @@ func (c *conn) roundTrip(ctx context.Context, opcode byte, body []byte) (frame, 
 	}
 }
 
-func (c *conn) write(ctx context.Context, stream int16, opcode byte, body []byte) error {
+func (c *conn) write(ctx context.Context, flags byte, stream int16, opcode byte, body []byte) error {
 	if len(body) > maxFrameBody {
 		return errors.New("request too large")
 	}
-	buf := make([]byte, 0, headerSize+len(body))
-	buf = appendHeader(buf, stream, opcode, len(body))
-	buf = append(buf, body...)
+	var buf []byte
+	if c.compress && len(body) > 0 {
+		buf = make([]byte, headerSize, headerSize+4+lz4Bound(len(body)))
+		buf = compressBody(buf, body)
+		n := len(buf) - headerSize
+		buf = appendHeader(buf[:0], flags|flagCompression, stream, opcode, n)[:headerSize+n]
+	} else {
+		buf = make([]byte, 0, headerSize+len(body))
+		buf = appendHeader(buf, flags, stream, opcode, len(body))
+		buf = append(buf, body...)
+	}
 	c.wmu.Lock()
 	defer c.wmu.Unlock()
 	if d, ok := ctx.Deadline(); ok {
@@ -348,6 +426,9 @@ func (c *conn) prepare(ctx context.Context, cql string) (*prepared, error) {
 	if err == nil {
 		call.stmt, err = parsePrepared(f)
 	}
+	if err == nil && c.lwtMask != 0 {
+		call.stmt.lwt = call.stmt.params.flags&c.lwtMask != 0
+	}
 	call.err = err
 	close(call.done)
 	if err != nil {
@@ -376,6 +457,11 @@ func parsePrepared(f frame) (*prepared, error) {
 	p.result = r.readMetadata(false)
 	if r.err != nil {
 		return nil, r.err
+	}
+	for _, cols := range [][]Column{p.params.columns, p.result.columns} {
+		if len(cols) > 0 && p.keyspace == "" {
+			p.keyspace, p.table = cols[0].Keyspace, cols[0].Table
+		}
 	}
 	return p, nil
 }
