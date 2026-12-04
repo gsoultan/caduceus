@@ -3,7 +3,7 @@
 package caduceus
 
 import (
-	"strconv"
+	"math"
 	"strings"
 )
 
@@ -19,9 +19,21 @@ func (t CommandTag) String() string { return string(t) }
 // A tag that ends with none, as a CREATE TABLE's does, or with one too large
 // for an int64, has 0.
 func (t CommandTag) RowsAffected() int64 {
+	// Parsed by hand: strconv would allocate an error for every tag that ends
+	// with a word, such as COMMIT, and RowsAffected is asked of each.
 	last := string(t[strings.LastIndexByte(string(t), ' ')+1:])
-	n, err := strconv.ParseUint(last, 10, 63)
-	if err != nil {
+	if last == "" || len(last) > 19 {
+		return 0
+	}
+	var n uint64
+	for i := 0; i < len(last); i++ {
+		c := last[i]
+		if c < '0' || c > '9' {
+			return 0
+		}
+		n = n*10 + uint64(c-'0')
+	}
+	if n > math.MaxInt64 {
 		return 0
 	}
 	return int64(n)

@@ -50,3 +50,25 @@ func TestCommandTag(t *testing.T) {
 		})
 	}
 }
+
+func TestRowsAffectedAllocatesNothing(t *testing.T) {
+	for _, tag := range []CommandTag{"COMMIT", "INSERT 0 12", "COPY 1000", "SELECT 9223372036854775807", "UPDATE 99999999999999999999"} {
+		if allocs := testing.AllocsPerRun(100, func() { _ = tag.RowsAffected() }); allocs != 0 {
+			t.Errorf("%q: %v allocations", tag, allocs)
+		}
+	}
+	for tag, want := range map[CommandTag]int64{
+		"SELECT 9223372036854775807":  9223372036854775807,
+		"SELECT 9223372036854775808":  0,
+		"UPDATE 99999999999999999999": 0,
+		"INSERT 0 007":                7,
+		"DELETE +1":                   0,
+		"DELETE 1_0":                  0,
+		"SELECT ":                     0,
+		"":                            0,
+	} {
+		if got := tag.RowsAffected(); got != want {
+			t.Errorf("%q.RowsAffected() = %d, want %d", tag, got, want)
+		}
+	}
+}

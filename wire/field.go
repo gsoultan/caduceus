@@ -2,6 +2,8 @@
 
 package wire
 
+import "bytes"
+
 // Field describes one column of a result, as a RowDescription reports it.
 type Field struct {
 	Name                 string
@@ -36,6 +38,27 @@ func ParseRowDescription(dst []Field, body []byte) ([]Field, error) {
 			TypeModifier:         int32(be32(rest[12:])),
 			Format:               int16(be16(rest[16:])),
 		})
+		body = rest[18:]
+	}
+	return dst, nil
+}
+
+// AppendRowTypes appends the data type OID of each field a RowDescription body
+// describes, and allocates nothing when dst has room: for a caller that needs
+// the types and not the names.
+func AppendRowTypes(dst []uint32, body []byte) ([]uint32, error) {
+	if len(body) < 2 {
+		return dst, ErrProtocol
+	}
+	count := int(be16(body))
+	body = body[2:]
+	for range count {
+		end := bytes.IndexByte(body, 0)
+		if end < 0 || len(body)-end-1 < 18 {
+			return dst, ErrProtocol
+		}
+		rest := body[end+1:]
+		dst = append(dst, be32(rest[6:]))
 		body = rest[18:]
 	}
 	return dst, nil

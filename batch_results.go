@@ -20,6 +20,8 @@ type BatchResults struct {
 	// of them when they share their text.
 	stmts []*statement
 	count int
+	// one holds stmts for a batch whose queries all share one statement.
+	one [1]*statement
 
 	// pending is a batch too large to send at once, and windows the parts it
 	// goes in, of which sent have gone and written bytes with them. A batch
@@ -33,6 +35,11 @@ type BatchResults struct {
 	current *Rows
 	failure error
 	settled bool
+	// scratch is the cursor of a result no caller is given, Exec's and
+	// readRest's, and rows the Rows that QueryRow hands out, allocated
+	// together the first time one is asked for.
+	scratch Rows
+	rows    []Row
 	// traced is the context of the batch's trace, until its tracer is told
 	// the batch has ended.
 	traced context.Context
@@ -173,7 +180,7 @@ func (b *BatchResults) readRest() {
 	if !b.unread() {
 		return
 	}
-	rows := new(Rows)
+	rows := &b.scratch
 	for b.unread() {
 		if b.statementInto(rows) != nil {
 			return
@@ -212,8 +219,8 @@ func (b *BatchResults) remember(err error) error {
 // Exec reads the next statement's result, discarding any rows, and returns
 // its command tag.
 func (b *BatchResults) Exec() (CommandTag, error) {
-	rows, err := b.statement()
-	if err != nil {
+	rows := &b.scratch
+	if err := b.statementInto(rows); err != nil {
 		return "", err
 	}
 	rows.Close()
@@ -228,8 +235,24 @@ func (b *BatchResults) Query() (*Rows, error) {
 
 // QueryRow returns the next statement's result as a single row.
 func (b *BatchResults) QueryRow() *Row {
-	row := new(Row)
+	row := nextRow(&b.rows, b.count-b.next)
 	row.err = b.statementInto(&row.rows)
+	return row
+}
+
+// nextRow returns a Row of its own for the next of at most left results,
+// taking it from rows, which holds one for each result still to come once
+// the first is asked for: a batch of QueryRows costs one allocation, not one
+// each. A Row is never handed out twice.
+func nextRow(rows *[]Row, left int) *Row {
+	if len(*rows) == 0 {
+		if left <= 1 {
+			return new(Row)
+		}
+		*rows = make([]Row, left)
+	}
+	row := &(*rows)[0]
+	*rows = (*rows)[1:]
 	return row
 }
 
