@@ -66,7 +66,10 @@ type Conn struct {
 	// copy in progress.
 	copyTable, copyColumns []string
 	copySelect, copyTarget string
-	copyTypes              []uint32
+	// copying reads the replies of a COPY FROM STDIN on a goroutine of its
+	// own, while one runs; see abandon.
+	copying   *copyReplies
+	copyTypes []uint32
 }
 
 // begin opens an exchange guarded by ctx.
@@ -102,6 +105,29 @@ func (s *Conn) finish(err error) error {
 	}
 	s.open = false
 	return s.guard.Done(err)
+}
+
+// abandon ends an exchange that a panic in the caller's code cut short, as
+// a CopySource or an io.Reader or io.Writer given to a COPY can: what the
+// exchange left on the wire is unknown, so the connection is closed, and a
+// goroutine reading the COPY's replies is woken by that and waited for, so
+// none is left behind. The connection is then closed, not busy forever.
+func (s *Conn) abandon() {
+	s.conn.Abort()
+	if r := s.copying; r != nil {
+		s.copying = nil
+		r.wait(int(r.owed.Load()))
+	}
+	_ = s.finish(wire.ErrClosed)
+}
+
+// abandonOnPanic is deferred by an exchange that runs the caller's code. It
+// abandons the exchange if that code panics, and lets the panic go on.
+func (s *Conn) abandonOnPanic() {
+	if p := recover(); p != nil {
+		s.abandon()
+		panic(p)
+	}
 }
 
 // busy reports whether an exchange is open: a result not read to the end.

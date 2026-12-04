@@ -11,6 +11,8 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+
+	"github.com/gsoultan/caduceus/internal/leak"
 )
 
 // ErrPoolClosed is a Pool used after Close.
@@ -63,6 +65,8 @@ type Pool struct {
 	wg   sync.WaitGroup
 
 	stat poolCounters
+	// leaks reports connections held past LeakTimeout; nil without one.
+	leaks *leak.Tracker
 }
 
 // pooled is one of a Pool's connections, with when it was opened and when it
@@ -96,6 +100,7 @@ func NewPoolConfig(ctx context.Context, config *PoolConfig) (*Pool, error) {
 		return nil, err
 	}
 	p := &Pool{config: c, resetDrops: dropsStatements(c.ResetQuery), slots: make(chan struct{}, c.MaxConns), done: make(chan struct{})}
+	p.leaks = leak.New(c.LeakTimeout, c.OnLeak)
 	p.wg.Add(1)
 	go p.maintain()
 	return p, nil
@@ -247,6 +252,7 @@ func (p *Pool) Close() {
 		p.destroy(m)
 	}
 	p.wg.Wait()
+	p.leaks.Close()
 }
 
 // acquire takes a slot and a connection: an idle one that is still sound, or
@@ -261,6 +267,7 @@ func (p *Pool) acquire(ctx context.Context) (*pooled, error) {
 	}
 	if m, ok := p.takeIdle(time.Now()); ok {
 		p.stat.acquired(start)
+		p.leaks.Take(m)
 		return m, nil
 	}
 	m, err := p.connectHolding(ctx)
@@ -268,6 +275,7 @@ func (p *Pool) acquire(ctx context.Context) (*pooled, error) {
 		return nil, err
 	}
 	p.stat.acquired(start)
+	p.leaks.Take(m)
 	return m, nil
 }
 
@@ -390,6 +398,7 @@ func (p *Pool) afterConnect(ctx context.Context, conn *Conn) (err error) {
 // and then frees its slot.
 func (p *Pool) release(m *pooled) {
 	defer func() { <-p.slots }()
+	p.leaks.Give(m)
 	p.stat.inUse.Add(-1)
 	if !p.recyclable(m) {
 		p.destroy(m)
@@ -581,6 +590,7 @@ func (c *PoolConn) Hijack() *Conn {
 	if !c.released.CompareAndSwap(false, true) {
 		return nil
 	}
+	c.pool.leaks.Give(c.member)
 	c.pool.stat.inUse.Add(-1)
 	c.pool.stat.total.Add(-1)
 	<-c.pool.slots
