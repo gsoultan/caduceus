@@ -19,6 +19,8 @@ type Rows struct {
 	scratch []byte
 	err     error
 	done    bool
+	// affected is the rows the reply's statements changed, once it ended.
+	affected int64
 	// following are the columns of the next result, read when the current
 	// one ended.
 	following []Column
@@ -159,6 +161,7 @@ func (r *Rows) parse(nbc bool) error {
 // end notes the end of the reply.
 func (r *Rows) end() {
 	r.done = true
+	r.affected = r.c.affected
 	r.err = joinErrors(r.c.errs)
 	r.leave()
 	r.finish()
@@ -209,6 +212,18 @@ func (r *Rows) Close() error {
 	}
 	r.finish()
 	return r.err
+}
+
+// RowsAffected is the rows the statements of the batch changed: inserted,
+// updated, deleted or merged, summed over every statement that reports a
+// count. Rows a SELECT returns are not counted. It is known once the result,
+// and every result after it, has been read to the end or closed; before
+// that, and after an error that cut the reply short, it is zero.
+func (r *Rows) RowsAffected() int64 {
+	if !r.done || r.more {
+		return 0
+	}
+	return r.affected
 }
 
 // RawValues returns the current row's values as the server sent them; nil is
