@@ -6,6 +6,7 @@ import (
 	"context"
 	"io"
 	"strconv"
+	"time"
 
 	"github.com/gsoultan/caduceus/wire"
 )
@@ -185,7 +186,8 @@ func (t *Tx) Begin(ctx context.Context) (*Tx, error) {
 
 // Commit commits the transaction, or releases the savepoint. If the
 // transaction had already failed, the server rolls it back instead and Commit
-// returns ErrTxCommitRollback.
+// returns ErrTxCommitRollback. On a context that has already ended it sends
+// no COMMIT: it rolls the transaction back and returns the context's error.
 func (t *Tx) Commit(ctx context.Context) error {
 	err := t.commit(ctx)
 	t.released()
@@ -203,6 +205,15 @@ func (t *Tx) released() {
 func (t *Tx) commit(ctx context.Context) error {
 	if t.spent() {
 		return ErrTxClosed
+	}
+	if err := ctx.Err(); err != nil {
+		// A context already over cannot carry the COMMIT. Settling here and
+		// returning would leave the transaction open on the server behind a
+		// Tx that no longer rolls it back, so the deferred Rollback idiom
+		// would do nothing and the connection's next statement would run
+		// inside it. Roll it back instead: the commit did not happen.
+		_ = t.rollback(ctx)
+		return err
 	}
 	t.settle()
 	// Read before unsent lifts it.
@@ -234,7 +245,9 @@ func (t *Tx) commit(ctx context.Context) error {
 }
 
 // Rollback rolls the transaction back, or back to the savepoint. Called after
-// Commit it returns ErrTxClosed, which a deferred Rollback can ignore.
+// Commit it returns ErrTxClosed, which a deferred Rollback can ignore. It is
+// sent even on a context that has already ended, on one of its own bounded by
+// a few seconds, because that is when a rollback is most often needed.
 func (t *Tx) Rollback(ctx context.Context) error {
 	err := t.rollback(ctx)
 	t.released()
@@ -251,12 +264,31 @@ func (t *Tx) rollback(ctx context.Context) error {
 		// transaction with the session.
 		return nil
 	}
+	// A rollback is most often sent because the caller's context ran out,
+	// and on that context it would fail before it was sent and leave the
+	// transaction open on the server, holding its locks. So a context that
+	// is already over is replaced by one of its own, bounded by
+	// rollbackTimeout; one still live is used as it is.
+	ctx, cancel := settleContext(ctx)
+	defer cancel()
 	if t.savepoint != "" {
 		_, err := t.conn.exec(ctx, "ROLLBACK TO SAVEPOINT "+t.savepoint+"; RELEASE SAVEPOINT "+t.savepoint, nil)
 		return err
 	}
 	_, err := t.conn.exec(ctx, "ROLLBACK", nil)
 	return err
+}
+
+// rollbackTimeout bounds a rollback sent after the caller's context ended.
+const rollbackTimeout = 5 * time.Second
+
+// settleContext is ctx while it is live, and otherwise a context with ctx's
+// values and none of its cancellation, bounded by rollbackTimeout.
+func settleContext(ctx context.Context) (context.Context, context.CancelFunc) {
+	if ctx.Err() == nil {
+		return ctx, func() {}
+	}
+	return context.WithTimeout(context.WithoutCancel(ctx), rollbackTimeout)
 }
 
 // Exec runs a statement inside the transaction.
