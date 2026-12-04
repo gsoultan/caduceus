@@ -9,6 +9,8 @@ import (
 	"net"
 	"strconv"
 	"time"
+
+	"github.com/gsoultan/caduceus/internal/sockio"
 )
 
 // Connect parses connString with ParseConfig and connects.
@@ -36,6 +38,7 @@ func ConnectConfig(ctx context.Context, config *Config) (*Conn, error) {
 	if tcp, ok := raw.(*net.TCPConn); ok {
 		_ = tcp.SetNoDelay(true)
 	}
+	raw = sockio.Wrap(raw)
 	netConn := raw
 	if config.TLS != nil {
 		tlsConfig := config.TLS.Clone()

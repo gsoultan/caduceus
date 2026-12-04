@@ -7,6 +7,8 @@ import (
 	"net"
 	"strings"
 	"time"
+
+	"github.com/gsoultan/caduceus/internal/sockio"
 )
 
 // Connect parses connString with ParseConfig and connects.
@@ -62,6 +64,7 @@ func newConn(netConn net.Conn, config *Config) *Conn {
 	if tcp, ok := netConn.(*net.TCPConn); ok {
 		_ = tcp.SetNoDelay(true)
 	}
+	netConn = sockio.Wrap(netConn)
 	c := &Conn{
 		netConn:   netConn,
 		config:    config,

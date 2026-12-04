@@ -7,6 +7,8 @@ import (
 	"sync/atomic"
 	"syscall"
 	"time"
+
+	"github.com/gsoultan/caduceus/internal/sockio"
 )
 
 const (
@@ -175,10 +177,7 @@ func (w *watermark) socket(c *Conn) syscall.RawConn {
 	}
 	// The mark is for TCP: over a Unix socket a long result is a copy in
 	// memory, with nothing to coalesce.
-	conn := c.netConn
-	if wrapped, ok := conn.(interface{ NetConn() net.Conn }); ok {
-		conn = wrapped.NetConn()
-	}
+	conn := sockio.Unwrap(c.netConn)
 	if _, ok := conn.(*net.TCPConn); ok {
 		w.raw = rawSocket(conn)
 	}

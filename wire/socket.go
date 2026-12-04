@@ -5,15 +5,15 @@ package wire
 import (
 	"net"
 	"syscall"
+
+	"github.com/gsoultan/caduceus/internal/sockio"
 )
 
 // rawSocket returns the socket under conn, through TLS or GSSAPI encryption
 // if it is wrapped in one, or nil for a connection that is no socket of the
 // system's.
 func rawSocket(conn net.Conn) syscall.RawConn {
-	if wrapped, ok := conn.(interface{ NetConn() net.Conn }); ok {
-		conn = wrapped.NetConn()
-	}
+	conn = sockio.Unwrap(conn)
 	socket, ok := conn.(syscall.Conn)
 	if !ok {
 		return nil
