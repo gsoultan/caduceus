@@ -525,6 +525,19 @@ func TestDecode(t *testing.T) {
 			t.Errorf("%s:\n got %#v\nwant %#v", c.in, got, c.want)
 		}
 	}
+	// Keys Go cannot hash, even inside a comparable struct, become pointers.
+	for _, key := range []string{
+		`{"@type":"x:Unknown","@value":[1]}`,
+		`{"@type":"g:Traverser","@value":{"bulk":{"@type":"g:Int64","@value":1},"value":{"@type":"g:List","@value":[1]}}}`,
+		`{"@type":"g:Property","@value":{"key":"k","value":{"@type":"g:Map","@value":[]}}}`,
+	} {
+		m := decodeJSON(t, `{"@type":"g:Map","@value":[`+key+`,2]}`).(map[any]any)
+		for k := range m {
+			if reflect.TypeOf(k).Kind() != reflect.Pointer {
+				t.Errorf("%s: key %#v", key, k)
+			}
+		}
+	}
 	// A vertex as a map key is not comparable, so it becomes a pointer.
 	m := decodeJSON(t, `{"@type":"g:Map","@value":[{"@type":"g:Vertex","@value":{"id":1,"label":"person","properties":{}}},2]}`).(map[any]any)
 	for k := range m {
@@ -616,6 +629,7 @@ func FuzzReply(f *testing.F) {
 	f.Add([]byte("\x82\x05hello"))
 	f.Add(append([]byte{0x81, 126, 0, 60}, reply("x", 200, "", list("1"))[:60]...))
 	f.Add([]byte(`{"@type":"g:Map","@value":[{"@type":"g:List","@value":[1]},2]}`))
+	f.Add([]byte(`{"@type":"g:Map","@value":[{"@type":"x:Unknown","@value":[1]},2]}`))
 	f.Fuzz(func(t *testing.T, data []byte) {
 		client, server := net.Pipe()
 		defer client.Close()

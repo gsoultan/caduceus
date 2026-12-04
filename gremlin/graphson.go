@@ -454,7 +454,7 @@ func (d *decoder) mapOf(a []any) (map[any]any, error) {
 		if err != nil {
 			return nil, err
 		}
-		if k != nil && !reflect.TypeOf(k).Comparable() {
+		if k != nil && !hashable(reflect.ValueOf(k)) {
 			p := reflect.New(reflect.TypeOf(k))
 			p.Elem().Set(reflect.ValueOf(k))
 			k = p.Interface()
@@ -465,6 +465,31 @@ func (d *decoder) mapOf(a []any) (map[any]any, error) {
 		m[k] = v
 	}
 	return m, nil
+}
+
+// hashable reports whether v can be a map key: a struct with an
+// interface field holding a list, say, is comparable as a type but
+// panics as a key.
+func hashable(v reflect.Value) bool {
+	switch v.Kind() {
+	case reflect.Slice, reflect.Map, reflect.Func:
+		return false
+	case reflect.Interface:
+		return v.IsNil() || hashable(v.Elem())
+	case reflect.Struct:
+		for i := range v.NumField() {
+			if !hashable(v.Field(i)) {
+				return false
+			}
+		}
+	case reflect.Array:
+		for i := range v.Len() {
+			if !hashable(v.Index(i)) {
+				return false
+			}
+		}
+	}
+	return true
 }
 
 func typedValue(t string, v any) map[string]any {
