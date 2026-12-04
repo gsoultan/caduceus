@@ -134,6 +134,9 @@ func ConnectConfig(ctx context.Context, config *Config) (*Conn, error) {
 	if err == nil {
 		err = c.login()
 	}
+	// The socket's deadline is the context's and can pass a moment before
+	// the context sees its own, so ask the watcher, which knows both.
+	ctxErr := c.w.err()
 	c.w.finish(netConn)
 	if err != nil {
 		_ = netConn.Close()
@@ -141,7 +144,7 @@ func ConnectConfig(ctx context.Context, config *Config) (*Conn, error) {
 		if errors.As(err, &serverErr) || errors.Is(err, ErrNoVersion) {
 			return nil, err
 		}
-		if ctxErr := ctx.Err(); ctxErr != nil {
+		if ctxErr != nil {
 			err = ctxErr
 		}
 		return nil, &ConnError{Address: config.Address, Err: err}
