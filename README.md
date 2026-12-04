@@ -12,7 +12,8 @@ Package `caduceus/mongo` is one for MongoDB, change streams included; see
 and ScyllaDB; see [Cassandra and ScyllaDB](#cassandra-and-scylladb). Package
 `caduceus/oracle` is one for Oracle Database,
 LogMiner change data capture included; see [Oracle](#oracle). Package `caduceus/hive` is a client for
-HiveServer2 and the Spark Thrift Server; see [Hive and Spark SQL](#hive-and-spark-sql). Package
+HiveServer2 and the Spark Thrift Server; see [Hive and Spark SQL](#hive-and-spark-sql). Package `caduceus/nebula` is a client for
+NebulaGraph; see [NebulaGraph](#nebulagraph). Package
 `caduceus/cdc` is the change data capture interface they share.
 
 ```go
@@ -943,6 +944,36 @@ return rows.Err()
 CI tests against Hive 4.0.1 and Spark 3.5.3, over the binary and HTTP
 transports.
 
+## NebulaGraph
+
+Package `caduceus/nebula` is a client for NebulaGraph's graph service,
+standard library only, over the Thrift codec the Hive client uses. It is
+in the same module.
+
+```go
+import "github.com/gsoultan/caduceus/nebula"
+
+client, err := nebula.Open(ctx, "nebula://root:nebula@graphd1:9669,graphd2:9669/social")
+if err != nil {
+	return err
+}
+defer client.Close()
+
+rs, err := client.Execute(ctx,
+	"MATCH (p:person) WHERE p.person.age > $min RETURN p.person.name AS name",
+	map[string]any{"min": 30})
+```
+
+| | |
+| :--- | :--- |
+| **Connect** | `nebula://user:password@host:9669/space`, `nebulas://` for TLS; several graphd hosts are taken in turn, moving on from one that does not answer |
+| **Sessions** | A pool of sessions, each started in the space; a statement that leaves the space takes its session out of the pool, and `WithConn` keeps one session for statements that depend on each other. A session the server dropped is replaced and the statement, which never ran, sent again once |
+| **Statements** | nGQL and openCypher with `$name` parameters, sent typed: integers, floats, `bool`, strings, `time.Time`, `Date`, `Time`, `Duration`, and lists and maps of those |
+| **Values** | `Vertex` with its tags, `Edge`, `Path`, `Date`, `Time`, `time.Time` for DATETIME, `Duration`, `Geography`, `[]any`, `map[string]any`, nested data sets, and `Null` for NULLs with a reason such as NaN or BAD_TYPE |
+| **Errors** | `*nebula.Error` with the server's code (`CodeSyntaxError`, `CodeSemanticError`, `CodeBadUsernamePassword`...) and message. Partial successes are flagged on the result. Replies are bounded at 256 MiB, and the reply decoder is fuzzed |
+
+CI tests against NebulaGraph 3.8 with authorization on.
+
 ## Packages
 
 | Package | Contents |
@@ -966,6 +997,7 @@ transports.
 | `caduceus/oracle` | Oracle Database: `Conn`, `Rows`, `Row`, `Tx`, `Config` and `ParseConfig`, `Number`, `Out`, `LogMinerSource`, TNS, TTC and the O5LOGON login |
 | `caduceus/oracle/stdlib` | the `database/sql` driver for Oracle, registered as `caduceus-oracle` |
 | `caduceus/hive` | HiveServer2 and the Spark Thrift Server: `Client`, `Conn`, `Config` and `ParseConfig`, `Query`, `Rows`, `Column`, `Bind`, `Literal`, `Error`, over Thrift (binary with SASL, or HTTP) |
+| `caduceus/nebula` | NebulaGraph: `Client`, `Conn`, `Config` and `ParseConfig`, `Execute`, `ResultSet`, `Vertex`, `Edge`, `Path`, `Error`, over Thrift |
 | `caduceus/cdc` | the change data capture interface every database's source implements: `Source`, `Change`, `Position`, `Acker` |
 | `caduceus/gss` | Kerberos login, `wire.Config.NewGSS = gss.New`, and GSSAPI encryption with `gssencmode`; a module of its own, on gokrb5, so that only a program that asks for Kerberos downloads it |
 
@@ -982,6 +1014,7 @@ CASSANDRA_URL='cassandra://cassandra:…@127.0.0.1:9042' CASSANDRA_CDC_DIR=/var/
 COCKROACH_URL='postgres://root@127.0.0.1:26257/defaultdb?sslmode=disable' go test -race ./cockroach/...  # CockroachDB
 ORACLE_URL='oracle://app:…@127.0.0.1:1521/FREEPDB1' ORACLE_LOGMINER_URL='oracle://system:…@127.0.0.1:1521/FREEPDB1' go test -race ./oracle/...  # Oracle
 HIVE_URL='hive://127.0.0.1:10000/default' go test -race ./hive/...  # HiveServer2 or the Spark Thrift Server
+NEBULA_URL='nebula://root:nebula@127.0.0.1:9669' NEBULA_STORAGE=storaged0:9779 go test -race ./nebula/...  # NebulaGraph
 ```
 
 Two more variables add tests that need more than one server. `POOLER_URL`
