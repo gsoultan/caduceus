@@ -19,6 +19,11 @@ import (
 // limit below that would refuse rows the server is happy to send.
 const DefaultMaxMessageSize = 1<<30 + 1<<20
 
+// DefaultMaxQueuedNotifications is how many notifications a connection keeps
+// for WaitForNotification unless told otherwise. A payload is at most 8000
+// bytes, so a full queue holds about 80 MB at worst.
+const DefaultMaxQueuedNotifications = 10000
+
 // DefaultConnectTimeout bounds each server's dial and login when neither
 // ConnectTimeout nor the caller's context does. Without it a server, or a
 // load balancer in front of one, that accepts the connection and never
@@ -208,6 +213,14 @@ type Config struct {
 	// the connection, and should return quickly.
 	OnNotice       func(notice *Error)
 	OnNotification func(notification Notification)
+
+	// MaxQueuedNotifications bounds the notifications queued for
+	// WaitForNotification when OnNotification is nil, so a connection that
+	// LISTENs and is never waited on, such as one back in a pool, cannot grow
+	// without end. Once it is full the oldest is dropped for each new one, and
+	// DroppedNotifications counts them. Zero means
+	// DefaultMaxQueuedNotifications; a negative value means no bound.
+	MaxQueuedNotifications int
 
 	// Fallbacks are the servers to try, in order, after Host and Port. Connect
 	// moves on to the next when one cannot be reached or refuses the login,
@@ -419,6 +432,17 @@ func (c *Config) maxMessage() int {
 		return c.MaxMessageSize
 	}
 	return DefaultMaxMessageSize
+}
+
+// maxQueuedNotifications is the most notifications kept, or -1 for no bound.
+func (c *Config) maxQueuedNotifications() int {
+	switch {
+	case c.MaxQueuedNotifications > 0:
+		return c.MaxQueuedNotifications
+	case c.MaxQueuedNotifications < 0:
+		return -1
+	}
+	return DefaultMaxQueuedNotifications
 }
 
 // connectTimeout is how long one server's dial and login may take: zero for

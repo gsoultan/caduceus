@@ -87,6 +87,12 @@ type Conn struct {
 
 	open    bool
 	watcher watcher
+	// awaiting is a request sent whole whose reply has not been read to its
+	// end, which the server may still be running.
+	awaiting bool
+	// ready is a connection logged in: a login cut off is closed without an
+	// Attention, which only a request can take.
+	ready bool
 
 	serverVersion uint32
 	database      string
@@ -130,15 +136,35 @@ func (c *Conn) Close(context.Context) error {
 // fail closes a connection that can no longer be trusted and returns err, or
 // the context's error if the context is what interrupted the exchange.
 func (c *Conn) fail(err error) error {
+	ctxErr := c.watcher.err()
 	if !c.closed.Swap(true) {
+		if ctxErr != nil && c.ready && c.awaiting {
+			c.attention()
+		}
 		_ = c.netConn.Close()
 	}
 	c.open = false
-	if ctxErr := c.watcher.err(); ctxErr != nil {
+	c.awaiting = false
+	if ctxErr != nil {
 		return ctxErr
 	}
 	return err
 }
+
+// attention asks the server to stop the request a cancelled exchange left
+// running. Closing the socket alone does not: the server runs the statement
+// on, holding its locks, until it next writes to the client. The packet is
+// written whole or not at all within attentionTimeout, and nothing is waited
+// for in reply, since the connection is closed right after.
+func (c *Conn) attention() {
+	_ = c.netConn.SetWriteDeadline(time.Now().Add(attentionTimeout))
+	var packet [headerSize]byte
+	putHeader(packet[:], packetAttention, statusEOM, headerSize, 1)
+	_, _ = c.netConn.Write(packet[:])
+}
+
+// attentionTimeout bounds the write of an Attention packet.
+const attentionTimeout = time.Second
 
 // CheckConn reports, without a round trip and without waiting on the server,
 // whether a connection between exchanges still looks usable. A server that

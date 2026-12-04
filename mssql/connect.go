@@ -63,5 +63,6 @@ func ConnectConfig(ctx context.Context, config *Config) (*Conn, error) {
 		_ = raw.Close()
 		return nil, err
 	}
+	c.ready = true
 	return c, nil
 }

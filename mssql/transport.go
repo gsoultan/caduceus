@@ -235,8 +235,12 @@ func putHeader(h []byte, typ, status byte, length int, id byte) {
 }
 
 func (c *Conn) write(b []byte) error {
+	// A request cut off mid-write cannot be followed by an Attention: the
+	// server would read the packet as the rest of the request.
+	c.awaiting = false
 	if _, err := c.netConn.Write(b); err != nil {
 		return c.fail(err)
 	}
+	c.awaiting = true
 	return nil
 }

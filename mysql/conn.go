@@ -140,6 +140,14 @@ func (c *Conn) fail(err error) error {
 func (c *Conn) killQuery() {
 	ctx, cancel := context.WithTimeout(context.Background(), killTimeout)
 	defer cancel()
+	// A burst of timeouts, as when the server slows down for everyone at
+	// once, would otherwise open one more connection for each, on top of
+	// the pool, at the very moment the server is short of them.
+	release, ok := killSlots.acquire(ctx, c.config.Network+"\x00"+c.config.Address)
+	if !ok {
+		return
+	}
+	defer release()
 	killer, err := ConnectConfig(ctx, c.config)
 	if err != nil {
 		return

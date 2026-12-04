@@ -77,6 +77,7 @@ func (c *Conn) popNotification() (Notification, bool) {
 		return Notification{}, false
 	}
 	note := c.notifications[0]
+	c.notifications[0] = Notification{}
 	c.notifications = c.notifications[1:]
 	if len(c.notifications) == 0 {
 		c.notifications = nil
