@@ -80,6 +80,7 @@ var sampleColumns = []sampleColumn{
 	{"Tuple(a String, b Array(UInt16))", []any{[]any{"t", []uint16{1, 2}}, []any{"", []uint16{}}}},
 	{"Nullable(Nothing)", []any{nil, nil}},
 	{"Point", []any{[]any{1.5, -2.5}, []any{0.0, 0.0}}},
+	{"Variant(Array(Int64), String, UInt64)", []any{"s", []int64{3}}},
 }
 
 func ptr[T any](v T) *T { return &v }
@@ -118,12 +119,22 @@ func appendSampleBlock(t testing.TB, b []byte, c *Conn) []byte {
 
 // sampleReply is a result: its header, the sample block, profile events,
 // progress, the empty block that ends it, and EndOfStream.
-func sampleReply(t testing.TB) []byte {
+func sampleReply(t testing.TB) []byte { return sampleReplyOf(t, false) }
+
+// sampleReplyOf is sampleReply, its blocks of data compressed if compress.
+func sampleReplyOf(t testing.TB, compress bool) []byte {
 	c := fakeConn(nil)
+	squeeze := func(b []byte, from int) []byte {
+		if compress {
+			return c.compressFrom(b, from)
+		}
+		return b
+	}
 	var b []byte
 	// The header: the columns, no rows.
 	b = appendUvarint(b, serverData)
 	b = appendString(b, "")
+	from := len(b)
 	b = appendBlockInfo(b)
 	b = appendUvarint(b, uint64(len(sampleColumns)))
 	b = appendUvarint(b, 0)
@@ -132,7 +143,10 @@ func sampleReply(t testing.TB) []byte {
 		b = appendString(b, col.typ)
 		b = append(b, 0)
 	}
+	b = squeeze(b, from)
+	from = len(b) + 2 // past the packet's type and its empty table name
 	b = appendSampleBlock(t, b, c)
+	b = squeeze(b, from)
 	b = appendUvarint(b, serverProgress)
 	for _, v := range []uint64{2, 100, 2, 0, 0, 1000} {
 		b = appendUvarint(b, v)
@@ -150,7 +164,8 @@ func sampleReply(t testing.TB) []byte {
 	b = appendString(b, "Int64")
 	b = append(b, 0)
 	b = appendUint64(b, 3)
-	b = appendEmptyServerBlock(b)
+	from = len(b) + 2
+	b = squeeze(appendEmptyServerBlock(b), from)
 	return appendUvarint(b, serverEndOfStream)
 }
 
@@ -180,7 +195,16 @@ func readAll(c *Conn) ([][]any, error) {
 }
 
 func TestRoundTrip(t *testing.T) {
-	c := fakeConn(sampleReply(t))
+	for _, compress := range []bool{false, true} {
+		t.Run(map[bool]string{false: "plain", true: "compressed"}[compress], func(t *testing.T) {
+			testRoundTrip(t, compress)
+		})
+	}
+}
+
+func testRoundTrip(t *testing.T, compress bool) {
+	c := fakeConn(sampleReplyOf(t, compress))
+	c.compress = compress
 	rows, err := readAll(c)
 	if err != nil {
 		t.Fatal(err)
@@ -563,12 +587,16 @@ func TestParseConfig(t *testing.T) {
 
 func FuzzReadReply(f *testing.F) {
 	f.Add(sampleReply(f))
+	f.Add(sampleReplyOf(f, true))
 	f.Add([]byte{serverData, 0, 1, 0, 2, 0xff, 0xff, 0xff, 0xff, 0, 1, 1, 1, 'c', 6, 'S', 't', 'r', 'i', 'n', 'g', 0, 1, 'x'})
 	f.Fuzz(func(t *testing.T, reply []byte) {
 		done := make(chan struct{})
 		go func() {
 			defer close(done)
 			_, _ = readAll(fakeConn(reply))
+			c := fakeConn(reply)
+			c.compress = true
+			_, _ = readAll(c)
 		}()
 		select {
 		case <-done:

@@ -51,6 +51,14 @@ func (w *watcher) interrupt(conn net.Conn) {
 	}
 }
 
+// disarm keeps an interruption that has not yet run from setting the socket's
+// deadline. It leaves the context in place, so err still reports it.
+func (w *watcher) disarm() {
+	w.mu.Lock()
+	w.active = false
+	w.mu.Unlock()
+}
+
 // finish stops watching.
 func (w *watcher) finish(conn net.Conn) {
 	if w.stop != nil {

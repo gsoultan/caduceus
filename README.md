@@ -12,7 +12,8 @@ Package `caduceus/mongo` is one for MongoDB, change streams included; see
 and ScyllaDB; see [Cassandra and ScyllaDB](#cassandra-and-scylladb). Package
 `caduceus/oracle` is one for Oracle Database,
 LogMiner change data capture included; see [Oracle](#oracle). Package `caduceus/redis` is a client for
-Redis and Redis Stack vector search; see [Redis](#redis). Package `caduceus/neo4j` is one
+Redis and Redis Stack vector search; see [Redis](#redis). Package `caduceus/trino` is a client for
+Trino and PrestoDB; see [Trino and Presto](#trino-and-presto). Package `caduceus/neo4j` is one
 for Neo4j and Memgraph; see [Neo4j and Memgraph](#neo4j-and-memgraph). Package
 `caduceus/cdc` is the change data capture interface they share.
 
@@ -757,9 +758,9 @@ _, err = batch.Send()
 
 | | |
 | :--- | :--- |
-| **Connect** | clickhouse-go's `clickhouse://user:password@host:9000/database` URL, so a program can switch drivers without rewriting its configuration. `secure=true` for TLS, on port 9440 unless the URL says otherwise, the certificate verified unless `skip_verify=true`; `Config.TLS` takes any `*tls.Config`. Any other parameter is a setting sent with every query, such as `max_execution_time=60`, flagged so that the server refuses one it does not know rather than ignore a misspelling |
-| **Query** | `Exec`, `Query`, `QueryRow`; arguments bind to `?` placeholders, in order, or with `clickhouse.Named` (`sql.Named` through database/sql) to `{name:Type}` parameters. The server binds them: a `?` becomes a query parameter of the argument's type, its value sent apart from the SQL, so a string is never interpolated. A number or a bool, which carries nothing but itself, goes in place as a literal, which spares the server the substitution; a negative one in parentheses, so that `1-?` cannot become a comment. clickhouse-go interpolates every argument, strings included, into the SQL on the client |
-| **Types** | the integers to `Int256` and `UInt256`, `Float32`, `Float64`, `BFloat16`, `Bool`, `Decimal` to 76 digits, `String`, `FixedString`, `Date`, `Date32`, `DateTime` and `DateTime64` with or without a zone, `Time`, `Time64`, `UUID`, `IPv4`, `IPv6`, `Enum8`, `Enum16`, the intervals, and, nested any way, `Nullable`, `LowCardinality`, `Array`, `Map`, `Tuple`, named or not, `Nested`, `SimpleAggregateFunction` and the geo types. Arguments and batch values: the Go integers, floats, `bool`, `string`, `[]byte`, `time.Time`, `time.Duration`, `*big.Int`, `netip.Addr`, `[16]byte` for a UUID, slices for arrays, maps, `[]any` or structs for tuples, `nil`, any `driver.Valuer`, pointers, and types defined over a basic kind |
+| **Connect** | clickhouse-go's `clickhouse://user:password@host:9000/database` URL, so a program can switch drivers without rewriting its configuration. `secure=true` for TLS, on port 9440 unless the URL says otherwise, the certificate verified unless `skip_verify=true`; `Config.TLS` takes any `*tls.Config`. Several hosts, `host1:9000,host2:9000`, are tried in turn, with `connection_open_strategy=in_order` (the default), `round_robin` or `random`; a server that answers with an exception ends the search rather than pass it on. `compress=lz4` compresses blocks both ways, LZ4 framed and checksummed with CityHash128 as the server's own are. Any other parameter is a setting sent with every query, such as `max_execution_time=60`, flagged so that the server refuses one it does not know rather than ignore a misspelling |
+| **Query** | `Exec`, `Query`, `QueryRow`; arguments bind to `?` placeholders, in order, or with `clickhouse.Named` (`sql.Named` through database/sql) to `{name:Type}` parameters. The server binds them: a `?` becomes a query parameter of the argument's type, its value sent apart from the SQL, so a string is never interpolated. A number or a bool, which carries nothing but itself, goes in place as a literal, which spares the server the substitution; a negative one in parentheses, so that `1-?` cannot become a comment. `WithQueryID` and `WithSettings` put a query ID and settings on one query's context. clickhouse-go interpolates every argument, strings included, into the SQL on the client |
+| **Types** | the integers to `Int256` and `UInt256`, `Float32`, `Float64`, `BFloat16`, `Bool`, `Decimal` to 76 digits, `String`, `FixedString`, `Date`, `Date32`, `DateTime` and `DateTime64` with or without a zone, `Time`, `Time64`, `UUID`, `IPv4`, `IPv6`, `Enum8`, `Enum16`, the intervals, and, nested any way, `Nullable`, `LowCardinality`, `Array`, `Map`, `Tuple`, named or not, `Nested`, `SimpleAggregateFunction` and the geo types; and `Variant`, `Dynamic` (with its shared variant, values decoded from their binary type) and `JSON`, read as JSON text, which scans into a string, `[]byte`, a map, a struct or a slice. Arguments and batch values: the Go integers, floats, `bool`, `string`, `[]byte`, `time.Time`, `time.Duration`, `*big.Int`, `netip.Addr`, `[16]byte` for a UUID, slices for arrays, maps, `[]any` or structs for tuples, values of any type for a `Variant` or `Dynamic` column, which the server converts, JSON text, a map or a struct for a `JSON` column, `nil`, any `driver.Valuer`, pointers, and types defined over a basic kind |
 | **Results** | a block is read whole, and `Scan` decodes a value at a time from it, into the integers, floats, `string`, `[]byte`, `sql.RawBytes`, `bool`, `time.Time`, `time.Duration`, `*big.Int`, `netip.Addr`, `[16]byte`, a slice, a map or a struct, `any`, the `sql.Null` types, any `sql.Scanner`, or a pointer to any of those for NULL. Reading a row allocates nothing but the strings the caller asks for. The decoders of a result's columns are reused by the next result of the same types. An exception in the middle of the rows is `Err`'s, and leaves the connection usable |
 | **Collect** | `CollectRows`, `AppendRows`, `CollectOneRow`, `CollectExactlyOneRow`, `ForEachRow`; rows into scalars (`RowTo`), maps (`RowToMap`) and structs by name or position (`RowToStructByName`, `…ByNameLax`, `…ByPos`, and `RowToAddrOf…` for pointers), matched as package caduceus matches them |
 | **Batches** | `PrepareBatch`, `Append`, `Flush`, `Send` and `Abort`: rows encoded column by column, as the server stores them, and sent as blocks. A row that `Append` refuses leaves nothing of itself behind. The encoders, and the buffers they grew, are reused by the next batch into the same columns. `RowsAffected` counts the rows the server inserted |
@@ -767,11 +768,11 @@ _, err = batch.Send()
 | **Tracing** | `Config.Tracer` takes a `QueryTracer`, told when each statement `Exec`, `Query` and `QueryRow` run starts and ends, with the SQL, a copy of its arguments, the rows written and the error; a query ends when its rows do. Without a tracer it costs nothing |
 | **Cancellation** | a context's deadline is the socket's, and cancelling the context interrupts the socket; the connection, mid-reply, is then closed. `Rows.Close` on a large result abandoned part way cancels the query, rather than reading it to the end |
 | **database/sql** | `sql.Open("caduceus-clickhouse", dsn)` or `sql.OpenDB(stdlib.NewConnector(config))`, with `driver.RowsColumnScanner`, so a value is decoded into its destination without a `driver.Value` in between. ClickHouse has no transactions; as with clickhouse-go, an `INSERT` prepared in one is a batch, a row per `Exec`, which `Commit` sends and `Rollback` abandons. `sql.Conn.Raw` gives the `*clickhouse.Conn` |
+| **CDC** | ClickHouse keeps no log of changes, so `NewPollSource` polls a table as a `cdc.Source`: the rows past a cursor, a tuple of columns that grows with every insert such as an insertion time and the key, read in its order with ties kept together. A `ReplacingMergeTree`'s rows are `Replace`s, and rows with `is_deleted = 1` deletes of their key. Each change carries the cursor as its `Position`; `Lag` holds back rows too recent to be sure of. Mutations and lightweight deletes, which change rows in place, are not seen |
 | **Errors** | `*clickhouse.Exception` with the code, the nested exceptions, and constants for the codes callers branch on, such as `CodeUnknownTable`; classify by code, never by message |
 | **Bounded** | a block is held to `MaxBlockSize` (1 GiB), memory for a block's values grows with the bytes that arrive rather than with the rows it claims, types nest at most 32 deep; the reply parser, the type parser and the connection string are fuzzed |
 
-Not yet: compression, the `JSON`, `Dynamic` and `Variant` types, external
-tables, and progress callbacks.
+Not yet: external tables and progress callbacks.
 
 ### Performance against clickhouse-go
 
@@ -1018,6 +1019,47 @@ hits, err := client.KNN(ctx, redis.KNN{
 CI tests against Redis Stack 7.4, Redis 7.4 and Redis 5, which speaks only
 RESP2.
 
+## Trino and Presto
+
+Package `caduceus/trino` is a client for Trino and PrestoDB over their HTTP
+client protocol, standard library only, in the same module.
+
+```go
+import "github.com/gsoultan/caduceus/trino"
+
+client, err := trino.Connect(ctx, "trino://analyst@trino.example.com:8443/hive/sales")
+if err != nil {
+	return err
+}
+defer client.Close()
+
+rows, err := client.Query(ctx, "SELECT region, sum(total) FROM orders WHERE day >= ? GROUP BY 1",
+	trino.Date{Year: 2026, Month: 1, Day: 1})
+if err != nil {
+	return err
+}
+defer rows.Close()
+for rows.Next() {
+	var region, total string
+	if err := rows.Scan(&region, &total); err != nil {
+		return err
+	}
+}
+return rows.Err()
+```
+
+| | |
+| :--- | :--- |
+| **Connect** | `trino://user:password@host:8443/catalog/schema` over HTTPS (port 443 by default), `ssl=false` or `http://` for plain HTTP (port 8080); `presto://` sends `X-Presto-` headers for PrestoDB. Options `source`, `client_tags`, `session` (`name:value,…`), `time_zone`, `access_token`, `poll_timeout`, `ssl=insecure`. A password is sent only over HTTPS, and never to another host |
+| **Queries** | `Query` posts to `/v1/statement` and follows `nextUri` page by page as `Next` asks; `Exec` returns the update count. A 502, 503 or 504 is retried with backoff. Closing the rows early, or cancelling the context, sends `DELETE` to cancel the query on the coordinator |
+| **Arguments** | `?` markers, sent as a prepared statement in the request's headers and run with `EXECUTE … USING`; arguments are written as SQL literals: integers, floats (NaN and the infinities too), strings, `[]byte`, `trino.Decimal`, `trino.Date`, `time.Time`, slices as `ARRAY`, and `driver.Valuer` |
+| **Types** | `boolean`; the integers as `int64`; `real` and `double` as `float64`; `decimal` as a string with every digit; `varbinary` as `[]byte`; `date`, `timestamp(p)` and `timestamp(p) with time zone` as `time.Time` to the nanosecond, in their zone; `array`, `map` and `row` nested; the rest as strings. `Rows.ColumnTypes` parses each type. `Scan` converts into Go types, with `**T` or `*any` for NULL |
+| **Session** | A `Client` is one session: `USE`, `SET SESSION`, `RESET SESSION`, `SET ROLE`, `PREPARE` and `START TRANSACTION` are kept and sent with later queries |
+| **Errors** | `*trino.Error` with Trino's error name, code, type and position. A response past 64 MiB is refused. The password never appears in an error |
+
+CI tests against Trino 435 and the latest release, with the built-in `tpch`
+and `memory` catalogs.
+
 ## Neo4j and Memgraph
 
 Package `caduceus/neo4j` is a driver for Neo4j, and for Memgraph and the other
@@ -1076,7 +1118,7 @@ CI tests against Neo4j 5, Neo4j 4.4 and Memgraph.
 | `caduceus/mysql/binlog` | binary log decoding for change data capture: events, row images, GTID sets, positions |
 | `caduceus/mssql` | SQL Server and Azure SQL: `Conn`, `Pool`, `Rows`, `Row`, `Tx`, `Config` and `ParseConfig`, `CollectRows` and the `RowTo…` functions, `QueryTracer`, TDS 7.4, its TLS and login, and every data type |
 | `caduceus/mssql/stdlib` | the `database/sql` driver for SQL Server, registered as `caduceus-sqlserver` |
-| `caduceus/clickhouse` | ClickHouse: `Conn`, `Pool`, `Rows`, `Row`, `Batch`, `Config` and `ParseConfig`, `CollectRows` and the `RowTo…` functions, `QueryTracer`, the native protocol and its column types |
+| `caduceus/clickhouse` | ClickHouse: `Conn`, `Pool`, `Rows`, `Row`, `Batch`, `Config` and `ParseConfig`, `CollectRows` and the `RowTo…` functions, `QueryTracer`, `WithQueryID`, `WithSettings`, `PollSource`, the native protocol, LZ4 compression and its column types |
 | `caduceus/clickhouse/stdlib` | the `database/sql` driver for ClickHouse, registered as `caduceus-clickhouse` |
 | `caduceus/mongo` | MongoDB: `Client`, `Database`, `Collection`, `Cursor`, `Session`, `ChangeStream`, `Config` and `ParseConfig`, `CommandTracer`, OP_MSG, its logins, topology and server selection |
 | `caduceus/mongo/bson` | BSON: `Marshal`, `Unmarshal`, `D`, `M`, `A`, `Raw`, `ObjectID`, `Decimal128` and the other BSON types, Extended JSON |
@@ -1085,6 +1127,7 @@ CI tests against Neo4j 5, Neo4j 4.4 and Memgraph.
 | `caduceus/oracle` | Oracle Database: `Conn`, `Rows`, `Row`, `Tx`, `Config` and `ParseConfig`, `Number`, `Out`, `LogMinerSource`, TNS, TTC and the O5LOGON login |
 | `caduceus/oracle/stdlib` | the `database/sql` driver for Oracle, registered as `caduceus-oracle` |
 | `caduceus/redis` | Redis and Redis Stack: `Client`, `Conn`, `Config` and `ParseConfig`, `Do`, `Pipeline`, RESP3 replies, `IndexDef`, `KNN`, `Search`, `Error` |
+| `caduceus/trino` | Trino and PrestoDB: `Client`, `Config` and `ParseConfig`, `Query`, `Exec`, `Rows`, `Type` and `ParseType`, `Literal`, `Assign`, `Error`, over HTTP |
 | `caduceus/neo4j` | Neo4j and Memgraph: `Conn`, `Pool`, `Result`, `Record`, `Tx`, `Config` and `ParseConfig`, `Node`, `Relationship`, `Path` and the temporal and spatial types, Bolt 4.4 and 5.0 to 5.4, PackStream |
 | `caduceus/cdc` | the change data capture interface every database's source implements: `Source`, `Change`, `Position`, `Acker` |
 | `caduceus/gss` | Kerberos login, `wire.Config.NewGSS = gss.New`, and GSSAPI encryption with `gssencmode`; a module of its own, on gokrb5, so that only a program that asks for Kerberos downloads it |
@@ -1102,6 +1145,7 @@ CASSANDRA_URL='cassandra://cassandra:…@127.0.0.1:9042' CASSANDRA_CDC_DIR=/var/
 COCKROACH_URL='postgres://root@127.0.0.1:26257/defaultdb?sslmode=disable' go test -race ./cockroach/...  # CockroachDB
 ORACLE_URL='oracle://app:…@127.0.0.1:1521/FREEPDB1' ORACLE_LOGMINER_URL='oracle://system:…@127.0.0.1:1521/FREEPDB1' go test -race ./oracle/...  # Oracle
 REDIS_URL='redis://:pass@127.0.0.1:6379' go test -race ./redis/...  # Redis
+TRINO_URL='http://test@127.0.0.1:8080' go test -race ./trino/...  # Trino
 NEO4J_URL='neo4j://neo4j:…@127.0.0.1:7687' go test -race ./neo4j/...  # Neo4j or Memgraph
 ```
 
