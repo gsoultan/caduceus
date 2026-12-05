@@ -42,6 +42,7 @@ type copyReplies struct {
 func (s *Conn) readCopyReplies(owed int) *copyReplies {
 	r := &copyReplies{session: s, wake: make(chan struct{}, 1), done: make(chan struct{})}
 	r.owed.Store(int64(owed))
+	s.copying = r
 	go r.run()
 	return r
 }
@@ -60,6 +61,9 @@ func (r *copyReplies) wait(owed int) (total int64, tag string, failure, broken e
 	r.final.Store(true)
 	r.signal()
 	<-r.done
+	if r.session.copying == r {
+		r.session.copying = nil
+	}
 	return r.total, r.tag, r.failure, r.broken
 }
 

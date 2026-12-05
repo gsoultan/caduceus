@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/gsoultan/caduceus/internal/connpool"
+	"github.com/gsoultan/caduceus/internal/leak"
 )
 
 // ErrPoolClosed is a Pool used after Close.
@@ -55,7 +56,21 @@ type PoolConfig struct {
 	// out. An error closes the connection and fails the acquire that opened
 	// it.
 	AfterConnect func(ctx context.Context, conn *Conn) error
+
+	// LeakTimeout, if positive, reports each connection held longer than
+	// this, once: rows not read to the end or closed, a QueryRow not
+	// scanned, a transaction not committed or rolled back, or an Acquire
+	// not released. The report goes to OnLeak, or as a warning to
+	// log/slog's default logger if OnLeak is nil, with the stack of the
+	// call that took the connection. It is off by default, since each call
+	// then records its stack.
+	LeakTimeout time.Duration
+	OnLeak      func(LeakReport)
 }
+
+// LeakReport is a connection held longer than PoolConfig.LeakTimeout: how
+// long it had been held, and the stack of the call that took it.
+type LeakReport = leak.Report
 
 // ParsePoolConfig parses a connection string as ParseConfig does, and reads
 // pool_max_conns, pool_min_conns, pool_max_conn_lifetime,
@@ -143,10 +158,12 @@ func NewPoolConfig(_ context.Context, config *PoolConfig) (*Pool, error) {
 	c.MaxConns, c.MaxConnLifetime, c.MaxConnIdleTime, c.HealthCheckPeriod = limits.MaxConns, limits.MaxConnLifetime, limits.MaxConnIdleTime, limits.HealthCheckPeriod
 	p := &Pool{config: c}
 	p.pool = connpool.New(connpool.Config[*Conn]{
-		Connect: p.connect,
-		Recycle: recycle,
-		Probe:   (*Conn).CheckConn,
-		Limits:  limits,
+		Connect:     p.connect,
+		Recycle:     recycle,
+		Probe:       (*Conn).CheckConn,
+		Limits:      limits,
+		LeakTimeout: config.LeakTimeout,
+		OnLeak:      config.OnLeak,
 	})
 	return p, nil
 }
