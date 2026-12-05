@@ -91,6 +91,20 @@ func newColumn(c *Conn, t *typeInfo) (column, error) {
 		return &tupleColumn{elems: elems, names: t.names}, nil
 	case "SimpleAggregateFunction":
 		return elemColumn(c, t, 0)
+	case "Variant":
+		elems := make([]column, len(t.elems))
+		for i := range t.elems {
+			e, err := elemColumn(c, t, i)
+			if err != nil {
+				return nil, err
+			}
+			elems[i] = e
+		}
+		return &variantColumn{elems: elems}, nil
+	case "Dynamic":
+		return &dynamicColumn{}, nil
+	case "JSON":
+		return &jsonColumn{}, nil
 	}
 	return newFixed(c, t)
 }

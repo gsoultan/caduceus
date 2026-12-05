@@ -30,14 +30,23 @@ type Conn struct {
 	// wbuf is reused for every message written.
 	wbuf []byte
 
+	// compress is whether blocks travel compressed. While a compressed block
+	// is read, frames is set and raw[rawR:] holds what has been read off
+	// the socket and not yet decompressed. zbuf is reused to compress.
+	compress bool
+	frames   bool
+	raw      []byte
+	rawR     int
+	zbuf     []byte
+
 	revision uint64
 	server   ServerInfo
 	location *time.Location
 	maxBlock int
 	settings []byte
-	// preamble is what every Query packet carries between its id and its
-	// SQL, encoded once.
-	preamble []byte
+	// preamble and postamble are what every Query packet carries around
+	// its settings, encoded once.
+	preamble, postamble []byte
 	// zones caches the locations named by column types.
 	zones map[string]*time.Location
 

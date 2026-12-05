@@ -13,6 +13,8 @@ import (
 	"io"
 	"math"
 	"strings"
+
+	"github.com/gsoultan/caduceus/internal/lz4"
 )
 
 // A commit log segment, as Cassandra 3.0 to 5.0 write them (versions 6 to 8
@@ -193,62 +195,9 @@ func uncompress(class string, b []byte) ([]byte, error) {
 
 // lz4Block decompresses an LZ4 block of n bytes.
 func lz4Block(src []byte, n int) ([]byte, error) {
-	dst := make([]byte, 0, n)
-	bad := errors.New("malformed lz4 block")
-	for i := 0; i < len(src); {
-		token := src[i]
-		i++
-		lit := int(token >> 4)
-		if lit == 15 {
-			for {
-				if i >= len(src) {
-					return nil, bad
-				}
-				c := src[i]
-				i++
-				lit += int(c)
-				if c != 255 {
-					break
-				}
-			}
-		}
-		if lit > len(src)-i || len(dst)+lit > n {
-			return nil, bad
-		}
-		dst = append(dst, src[i:i+lit]...)
-		i += lit
-		if i == len(src) {
-			break // the last sequence has literals only
-		}
-		if i+2 > len(src) {
-			return nil, bad
-		}
-		offset := int(binary.LittleEndian.Uint16(src[i:]))
-		i += 2
-		ml := int(token & 15)
-		if ml == 15 {
-			for {
-				if i >= len(src) {
-					return nil, bad
-				}
-				c := src[i]
-				i++
-				ml += int(c)
-				if c != 255 {
-					break
-				}
-			}
-		}
-		ml += 4
-		if offset == 0 || offset > len(dst) || len(dst)+ml > n {
-			return nil, bad
-		}
-		for k := 0; k < ml; k++ { // the match may overlap what it copies
-			dst = append(dst, dst[len(dst)-offset])
-		}
-	}
-	if len(dst) != n {
-		return nil, bad
+	dst := make([]byte, n)
+	if err := lz4.Decode(dst, src); err != nil {
+		return nil, errors.New("malformed lz4 block")
 	}
 	return dst, nil
 }
