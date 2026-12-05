@@ -59,6 +59,13 @@ type Config struct {
 
 	// Tracer, if set, is told when each statement starts and ends.
 	Tracer QueryTracer
+
+	// OnNotice, if set, is given each informational message of a reply:
+	// what PRINT writes, RAISERROR below severity 11, and the server's own
+	// notes such as "Changed database context". It is called on the
+	// goroutine reading the reply and must not use the connection. The
+	// messages of the login are not passed on.
+	OnNotice func(*Error)
 }
 
 // Copy returns a copy that shares nothing mutable with c.
