@@ -9,6 +9,7 @@ import (
 	"math"
 	"math/big"
 	"strconv"
+	"strings"
 	"time"
 )
 
@@ -217,6 +218,9 @@ func (r *reader) value(depth int) (any, error) {
 	kind, rest := line[0], line[1:]
 	switch kind {
 	case '+':
+		if string(rest) == "OK" {
+			return "OK", nil
+		}
 		return string(rest), nil
 	case '-':
 		return parseError(string(rest)), nil
@@ -269,14 +273,14 @@ func (r *reader) value(depth int) (any, error) {
 		}
 		switch kind {
 		case '!':
-			return parseError(string(b)), nil
+			return parseError(b), nil
 		case '=':
 			if len(b) < 4 || b[3] != ':' {
 				return nil, fmt.Errorf("%w: bad verbatim string", ErrProtocol)
 			}
-			return Verbatim{Format: string(b[:3]), Text: string(b[4:])}, nil
+			return Verbatim{Format: b[:3], Text: b[4:]}, nil
 		}
-		return string(b), nil
+		return b, nil
 	case '*', '~', '>', '%', '|':
 		n, err := parseInt(rest)
 		if err != nil {
@@ -329,26 +333,41 @@ func (r *reader) value(depth int) (any, error) {
 	return nil, fmt.Errorf("%w: unknown reply type %q", ErrProtocol, kind)
 }
 
-// bulk reads n bytes and the CRLF after them, growing the buffer as data
-// arrives rather than trusting n up front.
-func (r *reader) bulk(n int) ([]byte, error) {
-	b := make([]byte, 0, min(n, 64<<10))
-	for len(b) < n {
-		chunk := min(n-len(b), 1<<20)
-		start := len(b)
-		b = append(b, make([]byte, chunk)...)
-		if _, err := readFull(r.r, b[start:]); err != nil {
-			return nil, err
+// bulk reads n bytes and the CRLF after them as a string. A string that
+// fits the read buffer is copied once, straight out of it; a longer one
+// grows as data arrives rather than trusting n up front.
+func (r *reader) bulk(n int) (string, error) {
+	var s string
+	if n+2 <= r.r.Size() {
+		b, err := r.r.Peek(n + 2)
+		if err != nil {
+			return "", err
 		}
+		if b[n] != '\r' || b[n+1] != '\n' {
+			return "", fmt.Errorf("%w: a bulk string without CRLF", ErrProtocol)
+		}
+		s = string(b[:n])
+		_, _ = r.r.Discard(n + 2)
+		return s, nil
+	}
+	var sb strings.Builder
+	sb.Grow(min(n, 64<<10))
+	for sb.Len() < n {
+		chunk, err := r.r.Peek(min(n-sb.Len(), r.r.Size()))
+		if len(chunk) == 0 && err != nil {
+			return "", err
+		}
+		sb.Write(chunk)
+		_, _ = r.r.Discard(len(chunk))
 	}
 	var crlf [2]byte
 	if _, err := readFull(r.r, crlf[:]); err != nil {
-		return nil, err
+		return "", err
 	}
 	if crlf != [2]byte{'\r', '\n'} {
-		return nil, fmt.Errorf("%w: a bulk string without CRLF", ErrProtocol)
+		return "", fmt.Errorf("%w: a bulk string without CRLF", ErrProtocol)
 	}
-	return b, nil
+	return sb.String(), nil
 }
 
 func readFull(r *bufio.Reader, b []byte) (int, error) {
