@@ -629,13 +629,9 @@ func (u *unpacker) mapBody(n, depth int) (map[string]any, error) {
 	}
 	m := make(map[string]any, n)
 	for range n {
-		k, err := u.value(depth + 1)
+		key, err := u.key()
 		if err != nil {
 			return nil, err
-		}
-		key, ok := k.(string)
-		if !ok {
-			return nil, u.fail()
 		}
 		v, err := u.value(depth + 1)
 		if err != nil {
@@ -644,6 +640,22 @@ func (u *unpacker) mapBody(n, depth int) (map[string]any, error) {
 		m[key] = v
 	}
 	return m, nil
+}
+
+// key reads a map key, which must be a string, without boxing it.
+func (u *unpacker) key() (string, error) {
+	marker, err := u.byte()
+	if err != nil {
+		return "", err
+	}
+	n := int(marker & 0x0F)
+	if marker&0xF0 != 0x80 {
+		if n, err = u.length(marker, markerString8, markerStr16, markerStr32); err != nil {
+			return "", err
+		}
+	}
+	b, err := u.need(n)
+	return string(b), err
 }
 
 // fields reads a structure's n fields.
