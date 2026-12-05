@@ -25,6 +25,7 @@ func (s *Conn) CopyTo(ctx context.Context, w io.Writer, sql string) (CommandTag,
 	if err := s.begin(ctx); err != nil {
 		return "", err
 	}
+	defer s.abandonOnPanic()
 	tag, err := s.copyTo(ctx, w, sql)
 	return CommandTag(tag), s.finish(err)
 }
@@ -37,6 +38,7 @@ func (s *Conn) CopyFromReader(ctx context.Context, r io.Reader, sql string) (Com
 	if err := s.begin(ctx); err != nil {
 		return "", err
 	}
+	defer s.abandonOnPanic()
 	tag, err := s.copyFromReader(r, sql)
 	return CommandTag(tag), s.finish(err)
 }

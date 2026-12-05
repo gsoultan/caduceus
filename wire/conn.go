@@ -197,6 +197,11 @@ func (c *Conn) Close(ctx context.Context) error {
 	return c.netConn.Close()
 }
 
+// Abort closes the connection at once, without Terminate. Unlike every other
+// method it may be called while another goroutine reads the connection, which
+// it then wakes with an error.
+func (c *Conn) Abort() { _ = c.fail(ErrClosed) }
+
 // closeGrace bounds the Terminate sent on Close.
 const closeGrace = time.Second
 

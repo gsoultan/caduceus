@@ -22,8 +22,10 @@ import (
 // maxSCRAMIterations bounds the key-stretching work a server may ask for.
 // PostgreSQL's default is 4,096. The count comes from the peer before it has
 // proved anything, so without a ceiling whoever answers on the server's address
-// decides how long this process spends in PBKDF2.
-const maxSCRAMIterations = 10_000_000
+// decides how long this process spends in PBKDF2. A million, 244 times the
+// default, takes about half a second; ten million, the ceiling this once was,
+// took seconds of CPU for every connection of a pool that dialled it.
+const maxSCRAMIterations = 1_000_000
 
 // scramNonceLen is the size of the client nonce, before base64.
 const scramNonceLen = 18

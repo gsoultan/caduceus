@@ -37,6 +37,7 @@ func (s *Conn) copyFrom(ctx context.Context, request copyRequest) (int64, error)
 	if err := s.begin(ctx); err != nil {
 		return 0, err
 	}
+	defer s.abandonOnPanic()
 	copied, err := s.copyRows(request)
 	return copied, s.finish(err)
 }
