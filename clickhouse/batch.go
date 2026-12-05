@@ -30,7 +30,7 @@ func (c *Conn) PrepareBatch(ctx context.Context, sql string) (*Batch, error) {
 	if err := c.enter(ctx); err != nil {
 		return nil, err
 	}
-	b, err := c.prepareBatch(insertQuery(sql))
+	b, err := c.prepareBatch(ctx, insertQuery(sql))
 	if err != nil {
 		if c.open {
 			// The server is waiting for data that will not come.
@@ -41,8 +41,8 @@ func (c *Conn) PrepareBatch(ctx context.Context, sql string) (*Batch, error) {
 	return b, nil
 }
 
-func (c *Conn) prepareBatch(sql string) (*Batch, error) {
-	if err := c.sendQuery(sql, nil); err != nil {
+func (c *Conn) prepareBatch(ctx context.Context, sql string) (*Batch, error) {
+	if err := c.sendQuery(ctx, sql, nil); err != nil {
 		return nil, err
 	}
 	var header block
@@ -190,7 +190,7 @@ func (b *Batch) Send() (Result, error) {
 	if b.rows > 0 {
 		w = b.appendBlock(w)
 	}
-	c.wbuf = appendEmptyBlock(w)
+	c.wbuf = c.appendEmptyBlock(w)
 	if err := c.send(); err != nil {
 		return Result{}, err
 	}
@@ -227,12 +227,17 @@ func (b *Batch) appendBlock(w []byte) []byte {
 	c := b.c
 	w = appendUvarint(w, clientData)
 	w = appendString(w, "")
+	from := len(w)
 	w = appendBlockInfo(w)
 	w = appendUvarint(w, uint64(len(b.encoders)))
 	w = appendUvarint(w, uint64(b.rows))
 	for i, e := range b.encoders {
 		w = appendString(w, b.columns[i].Name)
-		w = appendString(w, b.columns[i].Type)
+		if wt, ok := e.(wireTyper); ok {
+			w = appendString(w, wt.wireType())
+		} else {
+			w = appendString(w, b.columns[i].Type)
+		}
 		if c.revision >= revCustomSerialization {
 			w = append(w, 0)
 		}
@@ -240,6 +245,9 @@ func (b *Batch) appendBlock(w []byte) []byte {
 		e.truncate(0)
 	}
 	b.rows = 0
+	if c.compress {
+		w = c.compressFrom(w, from)
+	}
 	return w
 }
 

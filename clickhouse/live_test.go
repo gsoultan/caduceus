@@ -54,7 +54,11 @@ func TestLiveRoundTrip(t *testing.T) {
 		columns = append(columns, "c"+strconv.Itoa(i)+" "+col.typ)
 	}
 	exec(t, c, "DROP TABLE IF EXISTS caduceus_types")
-	exec(t, c, "CREATE TABLE caduceus_types (n UInt8, "+strings.Join(columns, ", ")+") ENGINE = Memory")
+	// Variant is experimental before 25.3.
+	variant := WithSettings(ctx, map[string]string{"allow_experimental_variant_type": "1"})
+	if _, err := c.Exec(variant, "CREATE TABLE caduceus_types (n UInt8, "+strings.Join(columns, ", ")+") ENGINE = Memory"); err != nil {
+		t.Fatal(err)
+	}
 	t.Cleanup(func() { _, _ = c.Exec(context.Background(), "DROP TABLE IF EXISTS caduceus_types") })
 	batch, err := c.PrepareBatch(ctx, "INSERT INTO caduceus_types")
 	if err != nil {
