@@ -38,6 +38,10 @@ jobs:
             echo "::error::caduceus must not depend on any module"; exit 1
           fi
       - run: go test -race -count=1 ./... && (cd gss && go test -race -count=1 ./...)
+      # Consumers build for 32-bit targets (Android arm): a constant that
+      # overflows int there is a compile error, not a warning.
+      - name: 32-bit build
+        run: GOARCH=386 go vet ./...
 
   # Linux is where the live tests run; these build and run the unit tests
   # where the kernel differs, for the code with a file per system: the read
@@ -94,12 +98,14 @@ jobs:
           - ./cassandra FuzzDecode
           - ./cassandra FuzzDecodeMutation
           - ./cassandra FuzzReadSections
+          - ./cassandra FuzzPayloads
           - ./cockroach FuzzMessage
           - ./oracle FuzzParseConfig
           - ./oracle FuzzParseRedo
           - ./oracle FuzzNumber
           - ./oracle FuzzReadReply
           - ./arangodb FuzzParseConfig
+          - ./elastic FuzzParseConfig
           - ./trino FuzzParseType
           - ./trino FuzzParseConfig
           - ./trino FuzzConvertJSON
@@ -360,6 +366,10 @@ jobs:
           for i in $(seq 1 100); do docker exec cass cqlsh -u cassandra -p cassandra -e 'describe keyspaces' >/dev/null 2>&1 && break; sleep 3; done
           sudo chmod -R a+rwX /tmp/cassandra/cdc_raw
       - run: go test -race -count=1 ./cassandra/...
+      - name: Again, compressed
+        env:
+          CASSANDRA_URL: cassandra://cassandra:cassandra@127.0.0.1:9042?compression=lz4
+        run: go test -race -count=1 ./cassandra/...
 
   live-scylla:
     name: Against ScyllaDB ${{ matrix.version }}
@@ -377,9 +387,13 @@ jobs:
           go-version: ${{ env.GO_VERSION }}
       - name: Start ScyllaDB
         run: |
-          docker run -d --name scylla -p 9042:9042 scylladb/scylla:${{ matrix.version }} --smp 1 --memory 750M --overprovisioned 1 --developer-mode 1
+          docker run -d --name scylla -p 9042:9042 -p 19042:19042 scylladb/scylla:${{ matrix.version }} --smp 2 --memory 1500M --overprovisioned 1 --developer-mode 1
           for i in $(seq 1 100); do docker exec scylla cqlsh -e 'describe keyspaces' >/dev/null 2>&1 && break; sleep 3; done
       - run: go test -race -count=1 ./cassandra/...
+      - name: Again, compressed
+        env:
+          CASSANDRA_URL: scylla://127.0.0.1:9042?discovery=false&compression=lz4
+        run: go test -race -count=1 ./cassandra/...
 
   live-mongo:
     name: Against MongoDB ${{ matrix.version }}
@@ -404,6 +418,32 @@ jobs:
           for i in $(seq 1 30); do docker exec mongo mongosh --quiet --eval 'db.hello().isWritablePrimary' | grep -q true && break; sleep 1; done
           docker exec mongo mongosh --quiet --eval 'db.getSiblingDB("admin").createUser({user:"root",pwd:"s3cr\u00e9t",roles:["root"]})'
       - run: go test -race -count=1 ./mongo/...
+
+  live-elastic:
+    name: Against ${{ matrix.name }}
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: Elasticsearch 8
+            run: docker run -d --name search -p 9200:9200 -e discovery.type=single-node -e ELASTIC_PASSWORD=caduceus-secret -e xpack.security.http.ssl.enabled=false -e ES_JAVA_OPTS='-Xms1g -Xmx1g' docker.elastic.co/elasticsearch/elasticsearch:8.17.0
+            url: http://elastic:caduceus-secret@127.0.0.1:9200
+          - name: OpenSearch 2
+            run: docker run -d --name search -p 9200:9200 -e discovery.type=single-node -e DISABLE_SECURITY_PLUGIN=true -e DISABLE_INSTALL_DEMO_CONFIG=true -e OPENSEARCH_JAVA_OPTS='-Xms1g -Xmx1g' opensearchproject/opensearch:2.18.0
+            url: opensearch://127.0.0.1:9200
+    env:
+      ELASTIC_URL: ${{ matrix.url }}
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-go@v6
+        with:
+          go-version: ${{ env.GO_VERSION }}
+      - name: Start the cluster
+        run: |
+          ${{ matrix.run }}
+          for i in $(seq 1 120); do curl -sf -u elastic:caduceus-secret 'http://127.0.0.1:9200/_cluster/health?wait_for_status=yellow&timeout=1s' >/dev/null && break; sleep 2; done
+      - run: go test -race -count=1 ./elastic/...
 
   live-arangodb:
     name: Against ArangoDB ${{ matrix.version }}

@@ -12,7 +12,8 @@ Package `caduceus/mongo` is one for MongoDB, change streams included; see
 and ScyllaDB; see [Cassandra and ScyllaDB](#cassandra-and-scylladb). Package
 `caduceus/oracle` is one for Oracle Database,
 LogMiner change data capture included; see [Oracle](#oracle). Package `caduceus/arangodb` is a client for
-ArangoDB; see [ArangoDB](#arangodb). Package `caduceus/trino` is a client for
+ArangoDB; see [ArangoDB](#arangodb). Package `caduceus/elastic` is a client for
+Elasticsearch and OpenSearch; see [Elasticsearch and OpenSearch](#elasticsearch-and-opensearch). Package `caduceus/trino` is a client for
 Trino and PrestoDB; see [Trino and Presto](#trino-and-presto). Package `caduceus/neo4j` is one
 for Neo4j and Memgraph; see [Neo4j and Memgraph](#neo4j-and-memgraph). Package
 `caduceus/cdc` is the change data capture interface they share.
@@ -683,10 +684,10 @@ err = conn.QueryRow(ctx, "SELECT name FROM users WHERE id = @p1", 42).Scan(&name
 | **Connect** | go-mssqldb's `sqlserver://` URL and the ADO.NET `server=host,1433;user id=…;password=…` form, so a program can switch drivers without rewriting its configuration. SQL Server logins. `encrypt=true` puts the whole connection under TLS, `false` (the default) the login alone, so the password never crosses the network in the clear, and `disable` nothing; the server's certificate is verified, even for the login alone, unless `TrustServerCertificate=true`, as a self-signed one needs, and `Config.TLS` takes any `*tls.Config`. TLS rides inside the PRELOGIN packets as the protocol has it. The packet size asked for is 32,767, which saves a header and a read for every 4 KiB of a large result. A named instance needs its port: the driver does not ask the browser service |
 | **Query** | `Exec`, `Query`, `QueryRow`; arguments are `@p1`, `@p2` and so on, or `mssql.NamedArg` (`sql.Named` through database/sql). Without arguments, one SQL batch. With them, the statement is prepared with `sp_prepexec`, which runs it in the same round trip, and kept in an LRU cache of 256, so every later run is `sp_execute` on the handle: the SQL text not sent again, the arguments bound by the server and never interpolated. go-mssqldb sends `sp_executesql` with the text every time. A statement the cache lets go of is unprepared at the head of the next RPC, at no round trip of its own; one the server has dropped is prepared again and run once more. `statementCacheCapacity=-1` keeps nothing and runs `sp_executesql`. The column descriptions the server repeats with every execution are compared, not parsed again |
 | **Types** | every type: the integers, `bit`, `real` and `float`, `decimal` and `numeric` to 38 digits, `money`, `date`, `time`, `datetime`, `smalldatetime`, `datetime2`, `datetimeoffset`, `char`, `varchar`, `nchar`, `nvarchar`, `text`, `ntext`, `binary`, `varbinary`, `image`, the `(max)` types in chunks, `uniqueidentifier`, `xml` and `sql_variant`. `varchar` in a code page 1252 collation, the default, or a `_UTF8` one is read as text; another code page is refused rather than misread. Arguments: the Go integers (`bigint`, an `int32` as `int`, a `uint64` beyond `int64` as `decimal(20,0)`), floats, `bool`, `string` (`nvarchar(4000)` or `nvarchar(max)`), `[]byte`, `time.Time` (`datetime2(7)`, wall time in `Config.Location`), `mssql.DateTimeOffset` (`datetimeoffset(7)` with the value's own offset, as go-mssqldb sends every `time.Time`), `nil`, any `driver.Valuer`, pointers, and types defined over a basic kind |
-| **Results** | `Scan` into the integers, floats, `string`, `[]byte`, `sql.RawBytes`, `bool`, `time.Time`, `any`, the `sql.Null` types, any `sql.Scanner`, a pointer to any of those for NULL, and types defined over a basic kind. Reading a row allocates nothing but the strings and byte slices the caller asks for. `NextResultSet` for a batch that returns several results. An error in the middle of the rows is `Err`'s |
+| **Results** | `Scan` into the integers, floats, `string`, `[]byte`, `sql.RawBytes`, `bool`, `time.Time`, `any`, the `sql.Null` types, any `sql.Scanner`, a pointer to any of those for NULL, and types defined over a basic kind. Reading a row allocates nothing but the strings and byte slices the caller asks for. `NextResultSet` for a batch that returns several results. An error in the middle of the rows is `Err`'s. `RowsAffected`, once the rows are read or closed, sums what every statement of the batch changed, a `SELECT`'s rows not among them. `Config.OnNotice` is given each informational message, what `PRINT` writes and `RAISERROR` below severity 11, the login's own excepted |
 | **Collect** | `CollectRows`, `AppendRows`, `CollectOneRow`, `CollectExactlyOneRow`, `ForEachRow`; rows into scalars (`RowTo`), maps (`RowToMap`) and structs by name or position (`RowToStructByName`, `…ByNameLax`, `…ByPos`, and `RowToAddrOf…` for pointers), matched as package caduceus matches them: a `db` tag exactly, a Go name without regard to case or underscores, embedded structs flattened, the match derived once per struct and set of columns |
 | **Transactions** | `Begin`, `BeginTx` with an isolation level, `SNAPSHOT` among them; the level outlives a transaction in SQL Server, so it is set back to `READ COMMITTED` in the same round trip as the `COMMIT`. The `BEGIN TRANSACTION` goes at the head of the transaction's first statement when that is a batch, costing no round trip; an RPC cannot carry it and is preceded by it. A first statement that does not compile leaves the transaction to begin with the next. A transaction that runs nothing sends nothing. A transaction the server rolls back on its own, under `XACT_ABORT` or in a deadlock, stays rolled back: every later call in it, `Commit` too, returns `ErrTxAborted`, so nothing after the failure runs outside it. `Rollback` is safe to defer, and quiet for a transaction the server already aborted. `BeginFunc` and `BeginTxFunc` run a function in a transaction, committing on nil and rolling back on an error or a panic |
-| **Cancellation** | a context's deadline is the socket's, and cancelling the context interrupts the socket; the connection, mid-reply, is then closed. A context that cannot be cancelled costs nothing |
+| **Cancellation** | a context's deadline is the socket's, and cancelling the context sends an Attention and closes the connection. `Conn.Cancel`, from any goroutine, stops the running batch with an Attention and keeps the connection: the reply ends with `ErrCanceled`, and a transaction open on it stays open. A context that cannot be cancelled costs nothing |
 | **Pooling** | `ResetSession` has the server reset the session, as `sp_reset_connection` does, on the next request's first packet, at no round trip; the reset unprepares the session's statements, so the cache empties to match. `Busy`, `InTransaction` and `IsClosed` say whether a connection can be handed to the next caller. `Config.Copy` for a pool that parses once |
 | **Pool** | `NewPool` / `NewPoolConfig`: a pool safe for concurrent use whose `Exec`, `Query`, `QueryRow`, `Begin`, `BeginFunc` and `Ping` hand back the package's own `*Rows`, `*Row` and `*Tx`, so `CollectRows` takes a pool's rows as it takes a connection's. A connection goes back when its rows end or are closed, its row is scanned, or its transaction settles, and has its session reset at no round trip of its own, which rolls back a transaction left open and drops temporary tables. `MaxConns`, `MinConns`, `MaxConnLifetime`, `MaxConnIdleTime`, `HealthCheckPeriod` and `AfterConnect`, named and defaulted as package caduceus's; `pool_max_conns` and the other `pool_*` settings are read from either form of connection string. `Acquire` lends one connection until `Release`; `Stat` reports as pgxpool's did |
 | **Tracing** | `Config.Tracer` takes a `QueryTracer`, told when each statement `Exec`, `Query` and `QueryRow` run starts and ends, with the SQL, a copy of its arguments, the rows changed and the error; a query ends when its rows do, and the context a start returns is the one the statement runs in. A transaction's own `COMMIT` and `ROLLBACK` are not traced. Without a tracer it costs nothing |
@@ -868,12 +869,13 @@ err = s.QueryRow(ctx, "SELECT name FROM users WHERE id = ?", id).Scan(&name)
 
 | | |
 | :--- | :--- |
-| **Cluster** | the nodes found in `system.peers` and followed through the topology and status events the server pushes; up to 32,768 requests multiplexed over each connection; `local_dc` for a data center aware choice of node; token-aware routing, the partition key a statement binds hashed with Murmur3 to reach a replica; reads, and writes marked idempotent, fall over to the next node |
-| **Query** | `Exec`, `Query`, `QueryRow`, `ExecBatch` (logged, unlogged, counter); a statement with arguments is prepared once per connection and executed by its id, prepared again when a node forgets it; paging as `Next` reaches the end of each page; consistency, serial consistency and timestamps per statement |
+| **Cluster** | the nodes found in `system.peers` and followed through the topology, status and schema events the server pushes; up to 32,768 requests multiplexed over each connection; `local_dc` for a data center aware choice of node; token-aware routing from a statement's first run, the partition key it binds hashed with Murmur3 and its replicas placed by the keyspace's own replication, `SimpleStrategy` or `NetworkTopologyStrategy` with its racks, as Cassandra places them; reads, and writes marked idempotent, fall over to the next node. `compression=lz4` compresses frames both ways |
+| **ScyllaDB** | shard awareness: a connection to each of a node's shards, one per CPU, dialled through the shard-aware port when it answers, and each request sent on the shard that owns its partition, so that no request hops between shards. Tablets: where a table's tablets live is learnt from the hint ScyllaDB returns with a request that missed, and later requests go straight to the replica and shard. Lightweight transactions, which ScyllaDB marks, go to their replicas in the same order every time, so that they do not contend over Paxos. `shard_aware=false` turns shards off |
+| **Query** | `Exec`, `Query`, `QueryRow`, `ExecBatch` (logged, unlogged, counter); a statement with arguments is prepared once per connection and executed by its id, prepared again when a node forgets it; paging as `Next` reaches the end of each page; consistency, serial consistency and timestamps per statement; `WithTracing` traces one, and `Session.Trace` reads the trace, its events and the shard or thread of each |
 | **Types** | every CQL type: collections, user-defined types, tuples, `duration`, `varint`, `decimal`, and Cassandra 5.0's `vector` |
 | **CDC** | `NewCommitLogSource` reads Apache Cassandra's change data capture as a `cdc.Source`: the commit log segments a node with `cdc_enabled` links into `cdc_raw`, read up to what the index file says is synced, every write to a table `WITH cdc = true`: inserts, updates with the columns set and set to null, collection elements added or the whole collection replaced, row, range and partition deletions. Commit log versions 6 to 8 (Cassandra 3.0 to 5.0), uncompressed or LZ4, Snappy or Deflate. It runs beside the node, one source per node; each change carries a position to resume from, and `Ack` with `Delete` removes the segments read, so that `cdc_raw` does not fill. `NewScyllaCDCSource` reads ScyllaDB's CDC log tables, with pre- and post-images when the table has them, following the CDC generations and their streams |
 
-CI tests against Cassandra 4.1 and 5.0 and ScyllaDB 6.2.
+CI tests against Cassandra 4.1 and 5.0 and ScyllaDB 6.2 on two shards, each with and without compression.
 
 ## CockroachDB
 
@@ -1008,6 +1010,47 @@ names, err := arangodb.All[string](ctx, client,
 
 CI tests against ArangoDB 3.11 and 3.12.
 
+## Elasticsearch and OpenSearch
+
+Package `caduceus/elastic` is a client for Elasticsearch and OpenSearch over
+their REST API, on `net/http` and `encoding/json`, standard library only, in
+the same module.
+
+```go
+import "github.com/gsoultan/caduceus/elastic"
+
+client, err := elastic.Connect(ctx, "https://elastic:secret@es1:9200,es2:9200")
+if err != nil {
+	return err
+}
+defer client.Close()
+
+_, err = client.Index(ctx, "books", "1", Book{Title: "Dune"}, elastic.RefreshDefault)
+
+res, err := client.Search(ctx, "books", map[string]any{
+	"query": map[string]any{"match": map[string]any{"title": "dune"}},
+})
+for _, hit := range res.Hits.Hits {
+	var b Book
+	err = hit.Decode(&b)
+}
+
+nearest, err := client.KNN(ctx, "books", "embedding", queryVector, 10, 0, nil)
+```
+
+| | |
+| :--- | :--- |
+| **Connect** | one or more node URLs, `https://user:password@es1:9200,es2:9200`, or the schemes `elasticsearch` and `opensearch` (`elasticsearchs`, `opensearchs` for TLS); `compress`, `api_key`, `insecure`, `server_name`. Basic, API key and bearer authentication; `Config.TLS`, `Header`, `Transport` |
+| **Nodes** | requests go to each node in turn; one that fails is passed over for 30 seconds. A request goes to the next node when that cannot run it twice: always when it never reached a node, and for GET, HEAD, PUT and DELETE also on a 502, 503 or 504. A POST that reached a node is never sent again |
+| **Documents** | `Index` (by id, or one the cluster makes up), `Create`, `Get`, `Update` (with upsert), `Delete`; `CreateIndex`, `DeleteIndex`, `IndexExists`, `Refresh`; `Refresh` options on every write |
+| **Bulk** | `Bulk` gathers index, create, update and delete writes as NDJSON in one reused buffer and returns each item's outcome, the failed ones with their error |
+| **Search** | `Search` with any query DSL, hits decoded with `Hit.Decode`, totals, aggregations, highlights; `Count`; `NewScroll` reads every match a page at a time and clears the scroll when done or closed |
+| **Vectors** | `KNN` runs an approximate nearest-neighbour search, with an optional filter, as Elasticsearch's `knn` on a `dense_vector` field or OpenSearch's `knn` query on a `knn_vector` field, whichever the cluster is |
+| **SQL** | `SQL` through Elasticsearch SQL or the OpenSearch SQL plugin, read a page at a time by cursor, with `Scan`; parameters bound by Elasticsearch, never interpolated |
+| **Errors** | `*elastic.Error` with the status, the error type, reason and root cause; `IsNotFound`, `IsConflict`. A response past `MaxResponseSize` (256 MiB) is refused rather than read. Credentials never appear in an error |
+
+CI tests against Elasticsearch 8 and OpenSearch 2.
+
 ## Trino and Presto
 
 Package `caduceus/trino` is a client for Trino and PrestoDB over their HTTP
@@ -1111,11 +1154,12 @@ CI tests against Neo4j 5, Neo4j 4.4 and Memgraph.
 | `caduceus/clickhouse/stdlib` | the `database/sql` driver for ClickHouse, registered as `caduceus-clickhouse` |
 | `caduceus/mongo` | MongoDB: `Client`, `Database`, `Collection`, `Cursor`, `Session`, `ChangeStream`, `Config` and `ParseConfig`, `CommandTracer`, OP_MSG, its logins, topology and server selection |
 | `caduceus/mongo/bson` | BSON: `Marshal`, `Unmarshal`, `D`, `M`, `A`, `Raw`, `ObjectID`, `Decimal128` and the other BSON types, Extended JSON |
-| `caduceus/cassandra` | Apache Cassandra and ScyllaDB: `Session`, `Iter`, `Row`, `Batch`, `Config` and `ParseConfig`, `UUID`, `Decimal`, `Duration`, `CommitLogSource`, `ScyllaCDCSource`, the native protocol, version 4 |
+| `caduceus/cassandra` | Apache Cassandra and ScyllaDB: `Session`, `Iter`, `Row`, `Batch`, `Config` and `ParseConfig`, `UUID`, `Decimal`, `Duration`, `Trace`, `CommitLogSource`, `ScyllaCDCSource`, the native protocol, version 4, with LZ4, shard awareness and tablets |
 | `caduceus/cockroach` | CockroachDB: `Connect`, `NewPool` and `OpenDB` without the 3.2 handshake, transaction retries (`ExecuteTx`, `ExecuteSQLTx`, `Retrier`), reads `AS OF SYSTEM TIME` (`ReadAsOf`), changefeeds as a `cdc.Source` (`ChangefeedSource`) |
 | `caduceus/oracle` | Oracle Database: `Conn`, `Rows`, `Row`, `Tx`, `Config` and `ParseConfig`, `Number`, `Out`, `LogMinerSource`, TNS, TTC and the O5LOGON login |
 | `caduceus/oracle/stdlib` | the `database/sql` driver for Oracle, registered as `caduceus-oracle` |
 | `caduceus/arangodb` | ArangoDB: `Client`, `Config` and `ParseConfig`, `Query`, `Cursor`, `All`, documents, collections, databases and graphs, `Error`, over HTTP |
+| `caduceus/elastic` | Elasticsearch and OpenSearch: `Client`, `Config` and `ParseConfig`, documents, `Bulk`, `Search`, `Scroll`, `KNN`, `SQL`, `Error` |
 | `caduceus/trino` | Trino and PrestoDB: `Client`, `Config` and `ParseConfig`, `Query`, `Exec`, `Rows`, `Type` and `ParseType`, `Literal`, `Assign`, `Error`, over HTTP |
 | `caduceus/neo4j` | Neo4j and Memgraph: `Conn`, `Pool`, `Result`, `Record`, `Tx`, `Config` and `ParseConfig`, `Node`, `Relationship`, `Path` and the temporal and spatial types, Bolt 4.4 and 5.0 to 5.4, PackStream |
 | `caduceus/cdc` | the change data capture interface every database's source implements: `Source`, `Change`, `Position`, `Acker` |
@@ -1134,6 +1178,7 @@ CASSANDRA_URL='cassandra://cassandra:…@127.0.0.1:9042' CASSANDRA_CDC_DIR=/var/
 COCKROACH_URL='postgres://root@127.0.0.1:26257/defaultdb?sslmode=disable' go test -race ./cockroach/...  # CockroachDB
 ORACLE_URL='oracle://app:…@127.0.0.1:1521/FREEPDB1' ORACLE_LOGMINER_URL='oracle://system:…@127.0.0.1:1521/FREEPDB1' go test -race ./oracle/...  # Oracle
 ARANGO_URL='arangodb://root:secret@127.0.0.1:8529' go test -race ./arangodb/...  # ArangoDB
+ELASTIC_URL='http://elastic:…@127.0.0.1:9200' go test -race ./elastic/...  # Elasticsearch or OpenSearch
 TRINO_URL='http://test@127.0.0.1:8080' go test -race ./trino/...  # Trino
 NEO4J_URL='neo4j://neo4j:…@127.0.0.1:7687' go test -race ./neo4j/...  # Neo4j or Memgraph
 ```

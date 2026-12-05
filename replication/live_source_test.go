@@ -4,6 +4,7 @@ package replication
 
 import (
 	"context"
+	"errors"
 	"strconv"
 	"testing"
 	"time"
@@ -28,15 +29,24 @@ func TestLiveSource(t *testing.T) {
 		_, _ = sql.Exec(context.Background(), "SELECT pg_drop_replication_slot('"+slot+"') FROM pg_replication_slots WHERE slot_name = '"+slot+"'; DROP PUBLICATION IF EXISTS "+publication+"; DROP TABLE IF EXISTS "+table)
 	})
 	open := func(resume cdc.Position) *Source {
-		conn, err := wire.Connect(ctx, liveConfig(t, "database"))
-		if err != nil {
-			t.Fatal(err)
+		// The walsender of a closed Source ends after its client has gone,
+		// and holds the slot until it does: 55006, the slot is active.
+		for {
+			conn, err := wire.Connect(ctx, liveConfig(t, "database"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			src, err := NewSource(ctx, conn, SourceOptions{Slot: slot, CreateSlot: true, Publications: []string{publication}, Resume: resume, StatusInterval: 200 * time.Millisecond})
+			if err == nil {
+				return src
+			}
+			_ = conn.Close(context.Background())
+			var pgErr *wire.Error
+			if !errors.As(err, &pgErr) || pgErr.Code != "55006" || ctx.Err() != nil {
+				t.Fatal(err)
+			}
+			time.Sleep(50 * time.Millisecond)
 		}
-		src, err := NewSource(ctx, conn, SourceOptions{Slot: slot, CreateSlot: true, Publications: []string{publication}, Resume: resume, StatusInterval: 200 * time.Millisecond})
-		if err != nil {
-			t.Fatal(err)
-		}
-		return src
 	}
 	src := open("")
 	// One query string runs as one transaction, so each is its own call.

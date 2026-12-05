@@ -11,6 +11,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"time"
 )
 
@@ -27,11 +28,20 @@ type Session struct {
 	keyspace string
 	closed   bool
 
+	byID        map[UUID]*host
+	replication map[string]replication // by keyspace
+
 	control   atomic.Pointer[conn]
 	next      atomic.Uint64
 	murmur3   bool
 	stop      chan struct{}
 	refreshMu sync.Mutex
+
+	replicaMu    sync.Mutex
+	replicaCache map[string][][]*host // by keyspace, the replicas at each ring position
+
+	stmts   statements
+	tablets tablets
 }
 
 type ringEntry struct {
@@ -50,6 +60,12 @@ type host struct {
 	dialing   bool
 	downUntil time.Time
 	backoff   time.Duration
+	removed   bool // closed, and to be given no more connections
+
+	// sharding is the ScyllaDB node's, learnt from its first connection;
+	// nil if it is not ScyllaDB or the session is not shard aware.
+	sharding    *sharding
+	noShardPort bool // the shard-aware port did not answer
 }
 
 // Connect opens a session from a connection string; see ParseConfig.
@@ -83,7 +99,8 @@ func ConnectConfig(ctx context.Context, config *Config) (*Session, error) {
 // that answers and reads the cluster's nodes through it.
 func (s *Session) connectControl(ctx context.Context) error {
 	var errs []error
-	for _, h := range s.candidates(nil) {
+	for _, t := range s.candidates(nil) {
+		h := t.h
 		c, err := dial(ctx, h.addr, s.config, "")
 		if err != nil {
 			errs = append(errs, err)
@@ -141,7 +158,7 @@ func (s *Session) watchControl() {
 
 func (s *Session) register(ctx context.Context, c *conn) error {
 	var w writer
-	w.stringList([]string{"TOPOLOGY_CHANGE", "STATUS_CHANGE"})
+	w.stringList([]string{"TOPOLOGY_CHANGE", "STATUS_CHANGE", "SCHEMA_CHANGE"})
 	_, err := c.roundTrip(ctx, opRegister, w.b)
 	return err
 }
@@ -151,6 +168,10 @@ func (s *Session) event(f frame) {
 	r := reader{b: f.body}
 	kind := r.string()
 	change := r.string()
+	if kind == "SCHEMA_CHANGE" {
+		s.schemaChanged(change, &r)
+		return
+	}
 	ip, port := r.inet()
 	if r.err != nil {
 		return
@@ -202,6 +223,15 @@ func (s *Session) refresh(ctx context.Context, c *conn) error {
 	if err != nil {
 		return err
 	}
+	keyspaces, err := s.queryOn(ctx, c, "SELECT keyspace_name, replication FROM system_schema.keyspaces")
+	if err != nil {
+		return err
+	}
+	replications := make(map[string]replication, len(keyspaces))
+	for _, row := range keyspaces {
+		name, _ := row["keyspace_name"].(string)
+		replications[name] = parseReplication(stringMap(row["replication"]))
+	}
 	var partitioner string
 	if len(local) > 0 {
 		row := local[0]
@@ -237,6 +267,7 @@ func (s *Session) refresh(ctx context.Context, c *conn) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	seen := map[string]bool{}
+	byID := map[UUID]*host{}
 	var ring []ringEntry
 	for _, n := range nodes {
 		h := s.hosts[n.addr]
@@ -246,6 +277,7 @@ func (s *Session) refresh(ctx context.Context, c *conn) error {
 		}
 		h.dc, h.rack, h.hostID = n.dc, n.rack, n.hostID
 		seen[n.addr] = true
+		byID[n.hostID] = h
 		for _, t := range n.tokens {
 			if v, err := strconv.ParseInt(t, 10, 64); err == nil {
 				ring = append(ring, ringEntry{token: v, host: h})
@@ -270,8 +302,92 @@ func (s *Session) refresh(ctx context.Context, c *conn) error {
 		return 0
 	})
 	s.ring = ring
+	s.byID = byID
+	s.replication = replications
 	s.murmur3 = strings.HasSuffix(partitioner, "Murmur3Partitioner")
+	s.replicaMu.Lock()
+	s.replicaCache = nil
+	s.replicaMu.Unlock()
 	return nil
+}
+
+// schemaChanged follows a schema change event: a keyspace's replication
+// read again, the tablets of a table dropped or altered forgotten.
+func (s *Session) schemaChanged(change string, r *reader) {
+	target := r.string()
+	keyspace := r.string()
+	var table string
+	if target == "TABLE" {
+		table = r.string()
+	}
+	if r.err != nil {
+		return
+	}
+	switch target {
+	case "KEYSPACE":
+		s.tablets.forget(keyspace, "")
+		go func() {
+			ctx, cancel := context.WithTimeout(context.Background(), s.config.ConnectTimeout)
+			defer cancel()
+			if c := s.control.Load(); c != nil {
+				_ = s.reloadKeyspace(ctx, c, keyspace, change == "DROPPED")
+			}
+		}()
+	case "TABLE":
+		if change != "CREATED" {
+			s.tablets.forget(keyspace, table)
+		}
+	}
+}
+
+// reloadKeyspace reads one keyspace's replication again.
+func (s *Session) reloadKeyspace(ctx context.Context, c *conn, keyspace string, dropped bool) error {
+	var r replication
+	if !dropped {
+		rows, err := s.queryOn(ctx, c, "SELECT replication FROM system_schema.keyspaces WHERE keyspace_name = "+quoteLiteral(keyspace))
+		if err != nil {
+			return err
+		}
+		if len(rows) == 0 {
+			dropped = true
+		} else {
+			r = parseReplication(stringMap(rows[0]["replication"]))
+		}
+	}
+	s.mu.Lock()
+	if s.replication == nil {
+		s.replication = map[string]replication{}
+	}
+	if dropped {
+		delete(s.replication, keyspace)
+	} else {
+		s.replication[keyspace] = r
+	}
+	s.mu.Unlock()
+	s.replicaMu.Lock()
+	delete(s.replicaCache, keyspace)
+	s.replicaMu.Unlock()
+	return nil
+}
+
+func stringMap(v any) map[string]string {
+	out := map[string]string{}
+	switch m := v.(type) {
+	case map[string]string:
+		return m
+	case map[any]any:
+		for k, v := range m {
+			ks, _ := k.(string)
+			vs, _ := v.(string)
+			out[ks] = vs
+		}
+	}
+	return out
+}
+
+// quoteLiteral quotes a CQL string literal.
+func quoteLiteral(s string) string {
+	return "'" + strings.ReplaceAll(s, "'", "''") + "'"
 }
 
 func stringsOf(v any) []string {
@@ -315,68 +431,6 @@ func (s *Session) queryOn(ctx context.Context, c *conn, cql string) ([]map[strin
 	return out, res.err
 }
 
-// candidates are the hosts to try for a request, in order: the replicas of
-// its token if known, then the rest round-robin, local datacenter first,
-// hosts marked down last.
-func (s *Session) candidates(routingKey []byte) []*host {
-	s.mu.RLock()
-	all := make([]*host, 0, len(s.hosts))
-	for _, h := range s.hosts {
-		all = append(all, h)
-	}
-	var replicas []*host
-	if routingKey != nil && s.murmur3 && !s.config.DisableTokenAware && len(s.ring) > 0 {
-		token := murmur3Token(routingKey)
-		i, _ := slices.BinarySearchFunc(s.ring, token, func(e ringEntry, t int64) int {
-			switch {
-			case e.token < t:
-				return -1
-			case e.token > t:
-				return 1
-			}
-			return 0
-		})
-		for j := 0; j < len(s.ring) && len(replicas) < 3; j++ {
-			h := s.ring[(i+j)%len(s.ring)].host
-			if !slices.Contains(replicas, h) {
-				replicas = append(replicas, h)
-			}
-		}
-	}
-	s.mu.RUnlock()
-	slices.SortFunc(all, func(a, b *host) int { return strings.Compare(a.addr, b.addr) })
-	n := s.next.Add(1)
-	if len(all) > 0 {
-		k := int(n % uint64(len(all)))
-		all = append(all[k:], all[:k]...)
-	}
-	now := time.Now()
-	local := s.config.LocalDC
-	rank := func(h *host) int {
-		r := 0
-		h.mu.Lock()
-		if now.Before(h.downUntil) {
-			r += 4
-		}
-		h.mu.Unlock()
-		if local != "" && h.dc != "" && h.dc != local {
-			r += 2
-		}
-		if !slices.Contains(replicas, h) {
-			r++
-		}
-		return r
-	}
-	if len(replicas) > 1 {
-		k := int(n % uint64(len(replicas)))
-		replicas = append(replicas[k:], replicas[:k]...)
-	}
-	ordered := append(replicas, all...)
-	ordered = slices.CompactFunc(dedupe(ordered), func(a, b *host) bool { return a == b })
-	slices.SortStableFunc(ordered, func(a, b *host) int { return rank(a) - rank(b) })
-	return ordered
-}
-
 func dedupe(hosts []*host) []*host {
 	seen := map[*host]bool{}
 	out := hosts[:0:0]
@@ -389,9 +443,10 @@ func dedupe(hosts []*host) []*host {
 	return out
 }
 
-// conn returns a connection to h, dialling one if it has fewer than it
-// should.
-func (s *Session) conn(ctx context.Context, h *host) (*conn, error) {
+// conn returns a connection to h, on the shard given if h is a ScyllaDB
+// node and has one there, dialling another if it has fewer than it should.
+func (s *Session) conn(ctx context.Context, t target) (*conn, error) {
+	h := t.h
 	h.mu.Lock()
 	live := h.conns[:0]
 	for _, c := range h.conns {
@@ -399,14 +454,28 @@ func (s *Session) conn(ctx context.Context, h *host) (*conn, error) {
 			live = append(live, c)
 		}
 	}
+	clear(h.conns[len(live):])
 	h.conns = live
-	var best *conn
+	shard := t.shard
+	if shard < 0 && t.hasToken && h.sharding != nil {
+		shard = h.sharding.shardOf(t.token)
+	}
+	var best, exact *conn
 	for _, c := range h.conns {
 		if best == nil || c.inFlight.Load() < best.inFlight.Load() {
 			best = c
 		}
+		if shard >= 0 && c.shard == shard && (exact == nil || c.inFlight.Load() < exact.inFlight.Load()) {
+			exact = c
+		}
 	}
-	need := len(h.conns) < s.config.ConnsPerHost && !h.dialing
+	var need bool
+	if h.sharding != nil {
+		need = h.missingShard() >= 0
+	} else {
+		need = len(h.conns) < s.config.ConnsPerHost
+	}
+	need = need && !h.dialing && !h.removed
 	if need && best != nil && time.Now().Before(h.downUntil) {
 		need = false
 	}
@@ -414,43 +483,141 @@ func (s *Session) conn(ctx context.Context, h *host) (*conn, error) {
 		h.dialing = true
 	}
 	h.mu.Unlock()
+	if exact != nil {
+		best = exact
+	}
 	if !need {
 		if best == nil {
 			return nil, &connError{addr: h.addr, err: errors.New("host is down")}
 		}
 		return best, nil
 	}
-	s.mu.RLock()
-	keyspace := s.keyspace
-	s.mu.RUnlock()
-	dialOne := func(ctx context.Context) (*conn, error) {
-		c, err := dial(ctx, h.addr, s.config, keyspace)
-		h.mu.Lock()
-		defer h.mu.Unlock()
-		h.dialing = false
-		if err != nil {
-			h.backoff = min(max(2*h.backoff, time.Second), time.Minute)
-			h.downUntil = time.Now().Add(h.backoff)
-			return nil, err
-		}
-		h.backoff, h.downUntil = 0, time.Time{}
-		h.conns = append(h.conns, c)
-		return c, nil
-	}
 	if best != nil {
 		// Fill the pool in the background; this request needs no wait.
-		go func() {
-			ctx, cancel := context.WithTimeout(context.Background(), s.config.ConnectTimeout)
-			defer cancel()
-			_, _ = dialOne(ctx)
-		}()
+		go s.fill(h)
 		return best, nil
 	}
-	return dialOne(ctx)
+	c, err := s.dialHost(ctx, h)
+	if err == nil && h.sharding != nil {
+		h.mu.Lock()
+		more := h.missingShard() >= 0 && !h.dialing
+		h.dialing = h.dialing || more
+		h.mu.Unlock()
+		if more {
+			go s.fill(h)
+		}
+	}
+	return c, err
+}
+
+// dialHost dials one connection to h and adds it to its pool, learning the
+// node's sharding from it. It ends the dialing that the caller began.
+func (s *Session) dialHost(ctx context.Context, h *host) (*conn, error) {
+	c, err := dial(ctx, h.addr, s.config, s.Keyspace())
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.dialing = false
+	if err != nil {
+		h.backoff = min(max(2*h.backoff, time.Second), time.Minute)
+		h.downUntil = time.Now().Add(h.backoff)
+		return nil, err
+	}
+	if h.removed {
+		c.close(nil)
+		return nil, &connError{addr: h.addr, err: ErrClosed}
+	}
+	h.backoff, h.downUntil = 0, time.Time{}
+	if c.sharding != nil && !s.config.DisableShardAware && !c.sharding.sameAs(h.sharding) {
+		h.sharding = c.sharding
+	}
+	h.conns = append(h.conns, c)
+	return c, nil
+}
+
+// fill dials the connections h lacks in the background: one, or, to a
+// ScyllaDB node, one to each shard that has none.
+func (s *Session) fill(h *host) {
+	ctx, cancel := context.WithTimeout(context.Background(), s.config.ConnectTimeout)
+	defer cancel()
+	h.mu.Lock()
+	sh := h.sharding
+	h.mu.Unlock()
+	if sh == nil {
+		_, _ = s.dialHost(ctx, h)
+		return
+	}
+	defer func() {
+		h.mu.Lock()
+		h.dialing = false
+		h.mu.Unlock()
+	}()
+	// Without the shard-aware port, a connection lands on whichever shard
+	// the node gives it; a few more tries than shards usually covers them.
+	for try := 0; try < 2*sh.shards+4; try++ {
+		h.mu.Lock()
+		shard := h.missingShard()
+		noPort := h.noShardPort
+		stop := h.removed || h.sharding != sh
+		h.mu.Unlock()
+		if shard < 0 || stop || ctx.Err() != nil {
+			return
+		}
+		port := sh.port
+		if s.config.TLS != nil {
+			port = sh.portTLS
+		}
+		var c *conn
+		var err error
+		if port > 0 && !noPort {
+			hostname, _, _ := net.SplitHostPort(h.addr)
+			c, err = dialFrom(ctx, h.addr, net.JoinHostPort(hostname, strconv.Itoa(port)), shardPort(shard, sh.shards, s.next.Add(1)), s.config, s.Keyspace())
+			if err != nil {
+				if !isAddrInUse(err) {
+					// Not reachable, as behind NAT or a firewall: dial the
+					// node's port from here on.
+					h.mu.Lock()
+					h.noShardPort = true
+					h.mu.Unlock()
+				}
+				continue
+			}
+		} else {
+			c, err = dial(ctx, h.addr, s.config, s.Keyspace())
+			if err != nil {
+				h.markDown()
+				return
+			}
+		}
+		h.mu.Lock()
+		taken := slices.ContainsFunc(h.conns, func(o *conn) bool { return o.shard == c.shard && !o.closed() })
+		if c.shard < 0 || taken || h.removed {
+			h.mu.Unlock()
+			c.close(nil)
+			continue
+		}
+		h.conns = append(h.conns, c)
+		h.mu.Unlock()
+	}
+}
+
+// missingShard is a shard h has no connection to, or -1. h.mu is held.
+func (h *host) missingShard() int {
+	have := make([]bool, h.sharding.shards)
+	for _, c := range h.conns {
+		if c.shard >= 0 && c.shard < len(have) && !c.closed() {
+			have[c.shard] = true
+		}
+	}
+	return slices.Index(have, false)
+}
+
+func isAddrInUse(err error) bool {
+	return errors.Is(err, syscall.EADDRINUSE) || errors.Is(err, syscall.EADDRNOTAVAIL)
 }
 
 func (h *host) closeAll() {
 	h.mu.Lock()
+	h.removed = true
 	conns := h.conns
 	h.conns = nil
 	h.mu.Unlock()

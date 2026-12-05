@@ -51,19 +51,23 @@ func (s *Session) ExecBatch(ctx context.Context, b *Batch, opts ...QueryOption) 
 	for _, opt := range opts {
 		opt.apply(&o)
 	}
-	var routingKey []byte
-	routed := false
+	var rt *route
+	if e := b.entries[0]; !s.config.DisableTokenAware {
+		args, _ := s.options(e.args)
+		rt = s.routeFor(e.cql, args)
+	}
+	routed := rt != nil
 	var lastErr error
 	for tried := 0; ; tried++ {
-		hosts := s.candidates(routingKey)
+		hosts := s.candidates(rt)
 		if tried >= len(hosts) {
 			if lastErr == nil {
 				lastErr = ErrNoHosts
 			}
 			return lastErr
 		}
-		h := hosts[tried]
-		c, err := s.conn(ctx, h)
+		h := hosts[tried].h
+		c, err := s.conn(ctx, hosts[tried])
 		if err != nil {
 			if ctx.Err() != nil {
 				return ctx.Err()
@@ -72,12 +76,12 @@ func (s *Session) ExecBatch(ctx context.Context, b *Batch, opts ...QueryOption) 
 			continue
 		}
 		start := time.Now()
-		key, err := s.batchOn(ctx, c, b, &o)
+		learnt, err := s.batchOn(ctx, c, b, &o)
 		if s.config.Tracer != nil {
 			s.config.Tracer.TraceQuery(c.addr, "BATCH", time.Since(start), err)
 		}
-		if key != nil && !routed {
-			routingKey, routed = key, true
+		if learnt != nil && !routed {
+			rt, routed = learnt, true
 		}
 		if err == nil {
 			return nil
@@ -101,7 +105,7 @@ func (s *Session) ExecBatch(ctx context.Context, b *Batch, opts ...QueryOption) 
 	}
 }
 
-func (s *Session) batchOn(ctx context.Context, c *conn, b *Batch, o *queryOptions) ([]byte, error) {
+func (s *Session) batchOn(ctx context.Context, c *conn, b *Batch, o *queryOptions) (*route, error) {
 	keyspace := s.Keyspace()
 	if keyspace != "" && c.currentKeyspace() != keyspace {
 		if err := c.use(ctx, keyspace); err != nil {
@@ -112,7 +116,7 @@ func (s *Session) batchOn(ctx context.Context, c *conn, b *Batch, o *queryOption
 		var w writer
 		w.byte(byte(b.Type))
 		w.short(uint16(len(b.entries)))
-		var key []byte
+		var rt *route
 		for i, e := range b.entries {
 			args, _ := s.options(e.args)
 			if len(args) == 0 {
@@ -121,7 +125,7 @@ func (s *Session) batchOn(ctx context.Context, c *conn, b *Batch, o *queryOption
 				w.short(0)
 				continue
 			}
-			p, err := c.prepare(ctx, e.cql)
+			p, err := s.prepare(ctx, c, e.cql)
 			if err != nil {
 				return nil, err
 			}
@@ -129,8 +133,8 @@ func (s *Session) batchOn(ctx context.Context, c *conn, b *Batch, o *queryOption
 			if err != nil {
 				return nil, fmt.Errorf("cassandra: batch statement %d: %w", i+1, err)
 			}
-			if key == nil {
-				key = routingKey(p, values)
+			if i == 0 {
+				rt = routeOf(p, values)
 			}
 			w.byte(1)
 			w.shortBytes(p.id)
@@ -158,7 +162,10 @@ func (s *Session) batchOn(ctx context.Context, c *conn, b *Batch, o *queryOption
 		if o.hasTimestamp {
 			w.long(o.timestamp)
 		}
-		f, err := c.roundTrip(ctx, opBatch, w.b)
+		f, err := c.roundTripFlags(ctx, o.flags(), opBatch, w.b)
+		if c.tablets {
+			s.learnTablet(rt, f.payload)
+		}
 		var se *Error
 		if errors.As(err, &se) && se.Code == ErrCodeUnprepared && attempt == 0 {
 			for _, e := range b.entries {
@@ -167,9 +174,9 @@ func (s *Session) batchOn(ctx context.Context, c *conn, b *Batch, o *queryOption
 			continue
 		}
 		if err != nil {
-			return key, err
+			return rt, err
 		}
 		_, err = parseResult(f)
-		return key, err
+		return rt, err
 	}
 }

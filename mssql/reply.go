@@ -2,7 +2,10 @@
 
 package mssql
 
-import "encoding/binary"
+import (
+	"encoding/binary"
+	"errors"
+)
 
 // beginReply starts reading the reply to a request.
 func (c *Conn) beginReply() {
@@ -10,6 +13,7 @@ func (c *Conn) beginReply() {
 	c.errs = c.errs[:0]
 	c.ended = false
 	c.affected = 0
+	c.canceled = false
 	c.inResult = false
 	c.began = false
 }
@@ -61,15 +65,67 @@ func (c *Conn) doneToken(t byte) error {
 	if err != nil {
 		return err
 	}
+	if d.status&doneAttn != 0 {
+		// The acknowledgement of an Attention: the last thing the server
+		// sends for the request, whatever was left of it.
+		c.amu.Lock()
+		c.attn, c.inFlight = false, false
+		c.amu.Unlock()
+		c.canceled = true
+		c.endReply()
+		return nil
+	}
 	// What the DONE of a SELECT counts is rows returned, not changed.
 	if d.status&doneCount != 0 && t != tokenDoneProc && !c.inResult {
 		c.affected += int64(d.count)
 	}
 	c.inResult = false
 	if t != tokenDoneInProc && c.eom && c.r == c.w {
+		c.amu.Lock()
+		attn := c.attn
+		if !attn {
+			c.inFlight = false
+		}
+		c.amu.Unlock()
+		if attn {
+			// An Attention crossed the reply's end: its acknowledgement
+			// follows in a message of its own, read now so that it does not
+			// end the next request's reply.
+			c.eom = false
+			return nil
+		}
 		c.endReply()
 	}
 	return nil
+}
+
+// replyErr is how the reply ended: the server's errors, and a cancel.
+func (c *Conn) replyErr() error {
+	err := joinErrors(c.errs)
+	if c.canceled {
+		if err == nil {
+			return ErrCanceled
+		}
+		return errors.Join(ErrCanceled, err)
+	}
+	return err
+}
+
+// Cancel asks the server to stop the request running on the connection, from
+// any goroutine, and reports whether there was one to stop. Unlike a context
+// ending, it keeps the connection: the server stops the batch where it is,
+// and the reply ends with ErrCanceled once whatever it had sent is read.
+// What the batch did before it stopped stays done, and a transaction open on
+// the connection stays open. A request still being written is not stopped.
+func (c *Conn) Cancel() bool {
+	c.amu.Lock()
+	defer c.amu.Unlock()
+	if !c.inFlight || c.attn || c.closed.Load() {
+		return c.attn
+	}
+	c.attn = true
+	c.attention()
+	return true
 }
 
 // endReply notes the end of the reply.
