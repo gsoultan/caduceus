@@ -37,8 +37,8 @@ func (t *transport) anoSub(typ int, data []byte) {
 	t.putBytes(data...)
 }
 
-func u16be(v int) []byte { return binary.BigEndian.AppendUint16(nil, uint16(v)) }
-func u32be(v int) []byte { return binary.BigEndian.AppendUint32(nil, uint32(v)) }
+func u16be(v int) []byte    { return binary.BigEndian.AppendUint16(nil, uint16(v)) }
+func u32be(v uint32) []byte { return binary.BigEndian.AppendUint32(nil, v) }
 
 // ano runs the advanced negotiation.
 func (t *transport) ano() error {
