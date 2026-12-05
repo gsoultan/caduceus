@@ -9,6 +9,9 @@ const (
 	// EncryptLogin covers the login alone, so the password never crosses the
 	// network in the clear, and leaves the rest of the session plain. It is
 	// what an unset Encrypt means, as for go-mssqldb's encrypt=false.
+	// Every statement, argument and result after the login can be read on
+	// the way: across a network not wholly trusted, use EncryptOn with the
+	// server's certificate verified.
 	EncryptLogin Encryption = iota
 	// EncryptOn covers the whole session.
 	EncryptOn
