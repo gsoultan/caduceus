@@ -111,8 +111,8 @@ func TestScanInto(t *testing.T) {
 	if err := scanValue(&set, b, &m); err != nil || !m["x"] || !m["y"] {
 		t.Fatalf("%v %v", m, err)
 	}
-	var n int
-	b, _ = encode(&Type{ID: TypeBigint}, 1<<40)
+	var n int64
+	b, _ = encode(&Type{ID: TypeBigint}, int64(1)<<40)
 	if err := scanValue(&Type{ID: TypeBigint}, b, &n); err != nil || n != 1<<40 {
 		t.Fatalf("%d %v", n, err)
 	}
