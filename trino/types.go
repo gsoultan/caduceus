@@ -3,6 +3,7 @@
 package trino
 
 import (
+	"bytes"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
@@ -12,6 +13,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/gsoultan/caduceus/internal/jsontok"
 )
 
 // Type is a parsed Trino type, such as decimal(10,2), array(varchar) or
@@ -367,6 +370,52 @@ func (t *Type) convert(v any) (any, error) {
 		}
 	}
 	return nil, fmt.Errorf("unexpected %T for %s", v, t.Raw)
+}
+
+// convertJSON converts one value as the coordinator wrote it, in JSON.
+// Scalars are converted straight from their text; arrays, maps and rows go
+// through encoding/json and convert.
+func (t *Type) convertJSON(tok []byte) (any, error) {
+	switch tok[0] {
+	case 'n':
+		if string(tok) == "null" {
+			return nil, nil
+		}
+	case 't':
+		if string(tok) == "true" {
+			return t.convert(true)
+		}
+	case 'f':
+		if string(tok) == "false" {
+			return t.convert(false)
+		}
+	case '"':
+		s, err := jsontok.Unquote(tok)
+		if err != nil {
+			return nil, err
+		}
+		return t.convert(s)
+	case '[', '{':
+		dec := json.NewDecoder(bytes.NewReader(tok))
+		dec.UseNumber()
+		var v any
+		if err := dec.Decode(&v); err != nil {
+			return nil, err
+		}
+		return t.convert(v)
+	default:
+		if !jsontok.ValidNumber(tok) {
+			break
+		}
+		switch t.Name {
+		case "tinyint", "smallint", "integer", "bigint":
+			return strconv.ParseInt(string(tok), 10, 64)
+		case "real", "double":
+			return strconv.ParseFloat(string(tok), 64)
+		}
+		return t.convert(json.Number(tok))
+	}
+	return nil, jsontok.ErrSyntax
 }
 
 // parseTimestamp parses 2001-08-22 03:04:05.321, with up to twelve

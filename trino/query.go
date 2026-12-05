@@ -10,6 +10,8 @@ import (
 	"net/http"
 	"sync/atomic"
 	"time"
+
+	"github.com/gsoultan/caduceus/internal/jsontok"
 )
 
 var statementSeq atomic.Uint64
@@ -83,13 +85,16 @@ type Rows struct {
 	nextURI string
 	columns []Column
 	types   []*Type
-	data    [][]any
-	row     []any
-	update  *int64
-	utype   string
-	state   string
-	err     error
-	closed  bool
+	// data are the rows of the current page not yet read, as JSON, and
+	// toks the values of the current row.
+	data   [][]byte
+	toks   [][]byte
+	row    []any
+	update *int64
+	utype  string
+	state  string
+	err    error
+	closed bool
 }
 
 func (r *Rows) page(resp *response) {
@@ -110,13 +115,18 @@ func (r *Rows) page(resp *response) {
 			r.types[i] = t
 		}
 	}
-	if len(resp.Data) > 0 {
-		if r.columns == nil {
+	if len(resp.Data) > 0 && string(resp.Data) != "null" {
+		rows, err := jsontok.SplitArray(resp.Data, r.data[:0])
+		if err != nil {
+			r.err = fmt.Errorf("trino: decoding a page: %w", err)
+			return
+		}
+		if len(rows) > 0 && r.columns == nil {
 			// The query is cancelled when the rows close.
 			r.err = errors.New("trino: the coordinator sent rows without columns")
 			return
 		}
-		r.data = resp.Data
+		r.data = rows
 	}
 	if resp.UpdateType != "" {
 		r.utype = resp.UpdateType
@@ -163,19 +173,25 @@ func (r *Rows) Next() bool {
 			return false
 		}
 	}
-	raw := r.data[0]
+	toks, err := jsontok.SplitArray(r.data[0], r.toks[:0])
+	r.toks = toks
 	r.data = r.data[1:]
-	if len(raw) != len(r.types) {
-		r.err = fmt.Errorf("trino: a row has %d values for %d columns", len(raw), len(r.types))
+	if err != nil {
+		r.err = fmt.Errorf("trino: decoding a row: %w", err)
 		r.Close()
 		return false
 	}
-	if cap(r.row) < len(raw) {
-		r.row = make([]any, len(raw))
+	if len(toks) != len(r.types) {
+		r.err = fmt.Errorf("trino: a row has %d values for %d columns", len(toks), len(r.types))
+		r.Close()
+		return false
 	}
-	r.row = r.row[:len(raw)]
-	for i, v := range raw {
-		value, err := r.types[i].convert(v)
+	if cap(r.row) < len(toks) {
+		r.row = make([]any, len(toks))
+	}
+	r.row = r.row[:len(toks)]
+	for i, tok := range toks {
+		value, err := r.types[i].convertJSON(tok)
 		if err != nil {
 			r.err = fmt.Errorf("trino: column %s: %w", r.columns[i].Name, err)
 			r.Close()

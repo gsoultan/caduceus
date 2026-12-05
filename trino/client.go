@@ -298,8 +298,9 @@ type response struct {
 	InfoURI string   `json:"infoUri"`
 	NextURI string   `json:"nextUri"`
 	Columns []Column `json:"columns"`
-	Data    [][]any  `json:"data"`
-	Stats   struct {
+	// Data is kept as JSON and split row by row as Next reads it.
+	Data  json.RawMessage `json:"data"`
+	Stats struct {
 		State string `json:"state"`
 	} `json:"stats"`
 	Error *struct {
