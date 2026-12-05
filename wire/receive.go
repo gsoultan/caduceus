@@ -136,9 +136,12 @@ func (c *Conn) fill(n int) error {
 	if c.rend-c.rpos >= n {
 		return nil
 	}
-	c.makeRoom(n)
+	c.makeRoom(c.stage(n))
 	c.used = c.used || c.wide(n)
 	for c.rend-c.rpos < n {
+		if c.rend == len(c.rbuf) {
+			c.makeRoom(c.stage(n))
+		}
 		read, err := c.netConn.Read(c.rbuf[c.rend:])
 		c.rend += read
 		c.took(read)
@@ -161,6 +164,20 @@ func (c *Conn) fill(n int) error {
 		return c.fail(err)
 	}
 	return nil
+}
+
+// trustedLength is the most a message's length alone can make the buffer
+// grow by. A longer message grows it as its bytes arrive, doubling, so that a
+// server, or someone answering for it, cannot make each connection allocate a
+// gigabyte by sending a five-byte header.
+const trustedLength = 16 << 20
+
+// stage is how many unconsumed bytes to make room for on the way to n.
+func (c *Conn) stage(n int) int {
+	if n <= trustedLength {
+		return n
+	}
+	return min(n, max(trustedLength, 2*(c.rend-c.rpos)))
 }
 
 // makeRoom moves the unconsumed bytes to the front of the buffer and grows it
