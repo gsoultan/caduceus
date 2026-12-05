@@ -56,11 +56,12 @@ type frame struct {
 	body     []byte
 	warnings []string
 	traceID  UUID
+	payload  map[string][]byte
 }
 
 // appendHeader appends a request header for a body of n bytes.
-func appendHeader(b []byte, stream int16, opcode byte, n int) []byte {
-	b = append(b, protoVersion, 0)
+func appendHeader(b []byte, flags byte, stream int16, opcode byte, n int) []byte {
+	b = append(b, protoVersion, flags)
 	b = binary.BigEndian.AppendUint16(b, uint16(stream))
 	b = append(b, opcode)
 	return binary.BigEndian.AppendUint32(b, uint32(n))
@@ -229,14 +230,17 @@ func (r *reader) inet() (net.IP, int32) {
 }
 
 // parseFrame splits a response's body into what its flags announce and the
-// rest. A compressed frame is refused: the driver asks for no compression.
+// rest, decompressing it first if it comes compressed.
 func parseFrame(header [headerSize]byte, body []byte) (frame, error) {
 	f := frame{flags: header[1], stream: int16(binary.BigEndian.Uint16(header[2:])), opcode: header[4]}
 	if header[0] != protoVersion|0x80 {
 		return f, errMalformed
 	}
 	if f.flags&flagCompression != 0 {
-		return f, errMalformed
+		var err error
+		if body, err = decompressBody(body); err != nil {
+			return f, err
+		}
 	}
 	r := reader{b: body}
 	if f.flags&flagTracing != 0 {
@@ -246,7 +250,7 @@ func parseFrame(header [headerSize]byte, body []byte) (frame, error) {
 		f.warnings = r.stringList()
 	}
 	if f.flags&flagCustomPayload != 0 {
-		r.bytesMap()
+		f.payload = r.bytesMap()
 	}
 	if r.err != nil {
 		return f, r.err
