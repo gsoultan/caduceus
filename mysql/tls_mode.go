@@ -8,7 +8,11 @@ type TLSMode int
 const (
 	// TLSPreferred uses TLS when the server offers it, without verifying the
 	// server's certificate, and plain TCP when it does not. It is what the
-	// MySQL clients default to, and what an unset mode means.
+	// MySQL clients default to, and what an unset mode means. It guards
+	// against reading the traffic, not against someone in the path, who
+	// can refuse TLS or answer with a certificate of their own: across a
+	// network not wholly trusted, use TLSVerifyFull. The password is not
+	// sent in the clear either way unless AllowCleartextPasswords says so.
 	TLSPreferred TLSMode = iota
 	// TLSDisabled never uses TLS.
 	TLSDisabled
