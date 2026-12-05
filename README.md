@@ -12,7 +12,9 @@ Package `caduceus/mongo` is one for MongoDB, change streams included; see
 and ScyllaDB; see [Cassandra and ScyllaDB](#cassandra-and-scylladb). Package
 `caduceus/oracle` is one for Oracle Database,
 LogMiner change data capture included; see [Oracle](#oracle). Package `caduceus/arangodb` is a client for
-ArangoDB; see [ArangoDB](#arangodb). Package `caduceus/weaviate` is a client for
+ArangoDB; see [ArangoDB](#arangodb). Package `caduceus/qdrant` is a client for
+the Qdrant vector database; see [Qdrant](#qdrant). Package `caduceus/milvus` is a client for
+the Milvus vector database; see [Milvus](#milvus). Package `caduceus/weaviate` is a client for
 the Weaviate vector database; see [Weaviate](#weaviate). Package `caduceus/elastic` is a client for
 Elasticsearch and OpenSearch; see [Elasticsearch and OpenSearch](#elasticsearch-and-opensearch). Package `caduceus/trino` is a client for
 Trino and PrestoDB; see [Trino and Presto](#trino-and-presto). Package `caduceus/neo4j` is one
@@ -1011,6 +1013,94 @@ names, err := arangodb.All[string](ctx, client,
 
 CI tests against ArangoDB 3.11 and 3.12.
 
+## Qdrant
+
+Package `caduceus/qdrant` is a client for the Qdrant vector database over its
+gRPC API, standard library only, in the same module: gRPC goes over
+`net/http`'s HTTP/2 (`internal/grpcx`), in plain text with prior knowledge or
+over TLS, and protobuf is written and read field by field
+(`internal/protowire`), without generated code.
+
+```go
+import "github.com/gsoultan/caduceus/qdrant"
+
+client, err := qdrant.Connect(ctx, "qdrant://127.0.0.1:6334?api_key=secret")
+if err != nil {
+	return err
+}
+defer client.Close()
+
+err = client.CreateCollection(ctx, qdrant.CollectionConfig{
+	Name:    "docs",
+	Vectors: &qdrant.VectorParams{Size: 384, Distance: qdrant.Cosine},
+})
+err = client.Upsert(ctx, "docs", []qdrant.Point{
+	{ID: qdrant.NumID(1), Vector: embedding, Payload: map[string]any{"lang": "en"}},
+}, true)
+hits, err := client.Search(ctx, "docs", qdrant.Search{
+	Vector: query, Limit: 5, WithPayload: true,
+	Filter: &qdrant.Filter{Must: []qdrant.Condition{qdrant.Match("lang", "en")}},
+})
+```
+
+| | |
+| :--- | :--- |
+| **Connect** | `qdrant://host:6334` (the gRPC port), `qdrants://` for TLS; `api_key` (or as the user part), `tls=true` or `insecure`, `timeout`. A context's deadline is sent as `grpc-timeout` |
+| **Collections** | `CreateCollection` with one vector, named vectors and sparse vectors, any distance, shards and replicas; `DeleteCollection`, `CollectionExists`, `ListCollections`, `Collection` (status and counts); `CreateFieldIndex` for keyword, integer, float, geo, text, bool, datetime and UUID payload indexes |
+| **Points** | numeric and UUID ids; dense, named and sparse vectors; payloads of any JSON-like Go value, read back as `int64`, `float64`, `string`, `bool`, `[]any` and `map[string]any`. `Upsert`, `Get`, `Delete`, `DeleteWhere`, `SetPayload`, `Scroll` by page, `Count` |
+| **Search** | `Search` near a vector, by name for named vectors, with a filter, a score threshold, offset, HNSW `ef` or exact search, payloads and vectors |
+| **Filters** | `Must`, `Should`, `MustNot` of `Match` (keyword, integer, bool), `MatchAny`, `MatchExcept`, `MatchText`, `Range`, `HasID`, `IsEmpty`, `IsNull`, `Nested` and `Sub` |
+| **Errors** | `*qdrant.Error` with the gRPC status code and message; `IsNotFound`. A response past 64 MiB is refused. The API key never appears in an error |
+
+CI tests against Qdrant 1.13 and the latest release.
+
+## Milvus
+
+Package `caduceus/milvus` is a client for the Milvus vector database over its
+gRPC API, standard library only, in the same module: it shares the
+`internal/grpcx` and `internal/protowire` packages with Qdrant, so protobuf is
+written and read field by field without generated code.
+
+```go
+import "github.com/gsoultan/caduceus/milvus"
+
+client, err := milvus.Connect(ctx, "milvus://root:Milvus@127.0.0.1:19530")
+if err != nil {
+	return err
+}
+defer client.Close()
+
+err = client.CreateCollection(ctx, milvus.Schema{
+	Name: "docs",
+	Fields: []milvus.Field{
+		{Name: "id", Type: milvus.Int64, PrimaryKey: true},
+		{Name: "title", Type: milvus.VarChar, MaxLength: 200},
+		{Name: "embedding", Type: milvus.FloatVector, Dim: 384},
+	},
+}, nil)
+err = client.CreateIndex(ctx, "docs", "embedding", milvus.Index{Type: "HNSW", Metric: "COSINE"})
+err = client.LoadCollection(ctx, "docs")
+_, err = client.Insert(ctx, "docs", "",
+	milvus.Int64Column("id", ids),
+	milvus.VarCharColumn("title", titles),
+	milvus.FloatVectorColumn("embedding", embeddings))
+hits, err := client.Search(ctx, "docs", milvus.Search{
+	Vectors: [][]float32{query}, Limit: 5, OutputFields: []string{"title"},
+	Filter: `title like "Go%"`,
+})
+```
+
+| | |
+| :--- | :--- |
+| **Connect** | `milvus://user:password@host:19530/database`, `milvuss://` for TLS; `token` (an API key, or `user:password`), `tls=true` or `insecure`, `timeout`. A context's deadline is sent as `grpc-timeout` |
+| **Collections** | `CreateCollection` from a `Schema` (primary keys, AutoID, VarChar lengths, arrays, partition keys, dynamic fields), `DescribeCollection`, `HasCollection`, `ListCollections`, `DropCollection`; partitions and databases |
+| **Indexes and loading** | `CreateIndex` with any index type, metric and parameters, `DescribeIndexes`, `DropIndex`; `LoadCollection` waits until the collection is loaded; `ReleaseCollection`, `LoadState`, `Flush` |
+| **Data** | `Insert`, `Upsert` and `Delete` by expression, column by column: Bool, the integers, Float, Double, VarChar, JSON, Array, dense float, binary, float16 and bfloat16 vectors, sparse vectors, and dynamic fields in `$meta` |
+| **Search and query** | `Search` with dense or sparse vectors, a filter expression, limit and offset, index parameters, group by, partitions and consistency level; `Query` by expression with output fields, read back as a `ResultSet` of columns or rows |
+| **Errors** | `*milvus.Error` with Milvus's code and reason; `IsNotFound`. A response past 64 MiB is refused. The password never appears in an error |
+
+CI tests against Milvus 2.4 and 2.5 standalone, with authentication on.
+
 ## Weaviate
 
 Package `caduceus/weaviate` is a client for the Weaviate vector database over
@@ -1201,6 +1291,8 @@ CI tests against Neo4j 5, Neo4j 4.4 and Memgraph.
 | `caduceus/oracle` | Oracle Database: `Conn`, `Rows`, `Row`, `Tx`, `Config` and `ParseConfig`, `Number`, `Out`, `LogMinerSource`, TNS, TTC and the O5LOGON login |
 | `caduceus/oracle/stdlib` | the `database/sql` driver for Oracle, registered as `caduceus-oracle` |
 | `caduceus/arangodb` | ArangoDB: `Client`, `Config` and `ParseConfig`, `Query`, `Cursor`, `All`, documents, collections, databases and graphs, `Error`, over HTTP |
+| `caduceus/qdrant` | Qdrant: `Client`, `Config` and `ParseConfig`, collections, `Point`, `Search`, `Filter` and its conditions, `Error`, over gRPC |
+| `caduceus/milvus` | Milvus: `Client`, `Config` and `ParseConfig`, `Schema`, `Column`, `Index`, `Search`, `Query`, `ResultSet`, `Error`, over gRPC |
 | `caduceus/weaviate` | Weaviate: `Client`, `Config` and `ParseConfig`, `Class`, `Object`, `GetRequest`, `Where` and its builders, `Error`, over REST and GraphQL |
 | `caduceus/elastic` | Elasticsearch and OpenSearch: `Client`, `Config` and `ParseConfig`, documents, `Bulk`, `Search`, `Scroll`, `KNN`, `SQL`, `Error` |
 | `caduceus/trino` | Trino and PrestoDB: `Client`, `Config` and `ParseConfig`, `Query`, `Exec`, `Rows`, `Type` and `ParseType`, `Literal`, `Assign`, `Error`, over HTTP |
@@ -1221,6 +1313,8 @@ CASSANDRA_URL='cassandra://cassandra:…@127.0.0.1:9042' CASSANDRA_CDC_DIR=/var/
 COCKROACH_URL='postgres://root@127.0.0.1:26257/defaultdb?sslmode=disable' go test -race ./cockroach/...  # CockroachDB
 ORACLE_URL='oracle://app:…@127.0.0.1:1521/FREEPDB1' ORACLE_LOGMINER_URL='oracle://system:…@127.0.0.1:1521/FREEPDB1' go test -race ./oracle/...  # Oracle
 ARANGO_URL='arangodb://root:secret@127.0.0.1:8529' go test -race ./arangodb/...  # ArangoDB
+QDRANT_URL='qdrant://127.0.0.1:6334?api_key=…' go test -race ./qdrant/...  # Qdrant
+MILVUS_URL='milvus://root:Milvus@127.0.0.1:19530' go test -race ./milvus/...  # Milvus
 WEAVIATE_URL='weaviate://key@127.0.0.1:8080' go test -race ./weaviate/...  # Weaviate
 ELASTIC_URL='http://elastic:…@127.0.0.1:9200' go test -race ./elastic/...  # Elasticsearch or OpenSearch
 TRINO_URL='http://test@127.0.0.1:8080' go test -race ./trino/...  # Trino
