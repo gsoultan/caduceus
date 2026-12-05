@@ -18,6 +18,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"slices"
 	"strconv"
 	"time"
 )
@@ -216,9 +217,24 @@ func (c *Client) readMessage(r io.Reader) ([]byte, error) {
 	if int64(n) > int64(c.maxRecv) {
 		return nil, fmt.Errorf("%w: %d bytes", ErrMessageTooLarge, n)
 	}
-	msg := make([]byte, n)
-	if _, err := io.ReadFull(r, msg); err != nil {
-		return nil, err
+	// Grow as the data arrives rather than trusting the prefix, so a
+	// broken or hostile server cannot make one 5-byte frame cost maxRecv.
+	msg := make([]byte, 0, min(int(n), 1<<20))
+	for len(msg) < int(n) {
+		if len(msg) == cap(msg) {
+			msg = slices.Grow(msg, min(int(n)-len(msg), cap(msg)))
+		}
+		m, err := r.Read(msg[len(msg):min(int(n), cap(msg))])
+		msg = msg[:len(msg)+m]
+		if err != nil {
+			if len(msg) == int(n) {
+				break
+			}
+			if errors.Is(err, io.EOF) {
+				err = io.ErrUnexpectedEOF
+			}
+			return nil, err
+		}
 	}
 	return msg, nil
 }
