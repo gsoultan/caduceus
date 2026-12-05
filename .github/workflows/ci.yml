@@ -97,6 +97,10 @@ jobs:
           - ./oracle FuzzReadReply
           - ./trino FuzzParseType
           - ./trino FuzzParseConfig
+          - ./trino FuzzConvertJSON
+          - ./internal/jsontok FuzzSplitArray
+          - ./internal/jsontok FuzzUnquote
+          - ./internal/jsontok FuzzValidNumber
     steps:
       - uses: actions/checkout@v5
       - uses: actions/setup-go@v6
