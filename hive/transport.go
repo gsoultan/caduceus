@@ -269,6 +269,8 @@ type httpTransport struct {
 	password string
 	basic    bool
 	max      int64
+	// own is a transport made for this connection, not Config.Transport.
+	own bool
 
 	mu     sync.Mutex
 	cookie string
@@ -281,7 +283,8 @@ func newHTTPTransport(c *Config) (*httpTransport, error) {
 		return nil, err
 	}
 	rt := c.Transport
-	if rt == nil {
+	own := rt == nil
+	if own {
 		dial := c.DialContext
 		if dial == nil {
 			dial = (&net.Dialer{KeepAlive: 30 * time.Second}).DialContext
@@ -315,6 +318,7 @@ func newHTTPTransport(c *Config) (*httpTransport, error) {
 		password: c.password(),
 		basic:    c.Auth != AuthNoSASL,
 		max:      c.maxMessageSize(),
+		own:      own,
 	}, nil
 }
 
@@ -406,5 +410,10 @@ func (t *httpTransport) close() error {
 	t.mu.Lock()
 	t.closed = true
 	t.mu.Unlock()
+	if t.own {
+		// The transport is this connection's alone: its kept-alive
+		// sockets would otherwise stay open until their idle timeout.
+		t.client.CloseIdleConnections()
+	}
 	return nil
 }
