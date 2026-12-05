@@ -33,6 +33,14 @@
 // clickhouse/stdlib is the database/sql driver over it, registered as
 // "caduceus-clickhouse".
 //
+// A URL may name several hosts, tried in turn as connection_open_strategy
+// says, and compress=lz4 compresses blocks both ways. WithQueryID and
+// WithSettings put a query ID and settings on one query's context.
+//
+// ClickHouse keeps no log of changes; NewPollSource reads a table's new
+// rows as a cdc.Source by polling past a cursor of columns that grow with
+// every insert.
+//
 // Time zones named by columns, such as DateTime('Europe/Berlin'), are
 // loaded with time.LoadLocation, which needs the system's zone database or
 // an import of time/tzdata.

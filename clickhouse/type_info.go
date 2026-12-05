@@ -48,7 +48,7 @@ func parseTypeDepth(text string, depth int) (*typeInfo, error) {
 	}
 	t.args = args
 	switch t.base {
-	case "Nullable", "LowCardinality", "Array", "Map":
+	case "Nullable", "LowCardinality", "Array", "Map", "Variant":
 		for _, a := range args {
 			e, err := parseTypeDepth(a, depth+1)
 			if err != nil {

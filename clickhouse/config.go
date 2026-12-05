@@ -5,6 +5,7 @@ package clickhouse
 import (
 	"crypto/tls"
 	"maps"
+	"slices"
 	"time"
 )
 
@@ -15,6 +16,15 @@ type Config struct {
 	// with TLS.
 	Host string
 	Port int
+	// Fallbacks are more servers, tried when one before them cannot be
+	// reached, in the order OpenStrategy says.
+	Fallbacks []Address
+	// OpenStrategy is the order the servers are tried in: OpenInOrder (the
+	// default) tries Host first; OpenRoundRobin starts each connection at
+	// the server after the one the last started at, spreading connections
+	// across them; OpenRandom starts at one chosen at random.
+	OpenStrategy string
+
 	// User defaults to "default".
 	User string
 	// Password is never written into an error.
@@ -28,6 +38,11 @@ type Config struct {
 	// DialTimeout bounds connecting and the handshake when the context does
 	// not. Zero means 15 seconds.
 	DialTimeout time.Duration
+
+	// Compress sends and receives blocks compressed with LZ4, which costs
+	// CPU on both ends and saves the network most of what columns of
+	// repetitive values take.
+	Compress bool
 
 	// Settings are sent with every query, such as max_execution_time or
 	// max_block_size. Values are as SET takes them, unquoted.
@@ -54,8 +69,23 @@ func (c *Config) Copy() *Config {
 		clone.TLS = c.TLS.Clone()
 	}
 	clone.Settings = maps.Clone(c.Settings)
+	clone.Fallbacks = slices.Clone(c.Fallbacks)
 	return &clone
 }
+
+// Address is a server's host and port. Port 0 means the Config's default,
+// 9000 or 9440 with TLS.
+type Address struct {
+	Host string
+	Port int
+}
+
+// The orders Config.OpenStrategy names, as connection_open_strategy does.
+const (
+	OpenInOrder    = "in_order"
+	OpenRoundRobin = "round_robin"
+	OpenRandom     = "random"
+)
 
 func (c *Config) port() int {
 	switch {
