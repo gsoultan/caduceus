@@ -199,6 +199,7 @@ func TestLiveErrors(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	defer bad.Close()
 	err = bad.Ping(ctx)
 	if !errors.As(err, &e) || e.Status != 401 || strings.Contains(err.Error(), u.Password) {
 		t.Fatalf("error %v", err)
