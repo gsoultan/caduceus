@@ -338,7 +338,9 @@ func Connect(ctx context.Context, config *Config) (*Conn, error) {
 		conn = tc
 	}
 	c := &Conn{config: config, conn: conn, socket: raw}
-	c.raw = bufio.NewReaderSize(conn, 64<<10)
+	// Frame headers come through a small buffer; the payloads, read in large
+	// pieces, pass it by on their way to the 64 KiB one.
+	c.raw = bufio.NewReaderSize(conn, 4<<10)
 	c.frames = &frameReader{r: c.raw, max: config.maxMessageSize()}
 	c.in = bufio.NewReaderSize(c.frames, 64<<10)
 	c.reader = thrift.NewReader(c.in, config.maxMessageSize())
