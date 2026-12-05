@@ -310,7 +310,7 @@ func TestConnectHonoursTheProtocolBounds(t *testing.T) {
 // What the server says of the version is held to the protocol.
 func TestConnectRefusesAMalformedStartup(t *testing.T) {
 	cases := map[string][]byte{
-		"an offer of the version asked for":   append(negotiation(2), loggedIn(4)...),
+		"an offer newer than asked for":       append(negotiation(3), loggedIn(4)...),
 		"a 32-byte key in protocol 3.0":       append(negotiation(0), loggedIn(32)...),
 		"a key longer than 256 bytes":         loggedIn(257),
 		"a key shorter than 4 bytes":          loggedIn(2),
