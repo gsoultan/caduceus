@@ -64,6 +64,8 @@ type Conn struct {
 	// msg is the message last read, reassembled from its chunks.
 	msg    []byte
 	header [2]byte
+	// u reads c.msg.
+	u unpacker
 
 	w watcher
 
@@ -323,7 +325,8 @@ func (c *Conn) read() (byte, *unpacker, error) {
 			return 0, nil, err
 		}
 	}
-	u := &unpacker{buf: c.msg}
+	c.u = unpacker{buf: c.msg}
+	u := &c.u
 	_, tag, err := u.structHeader()
 	if err != nil {
 		return 0, nil, err
