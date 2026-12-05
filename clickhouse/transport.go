@@ -26,6 +26,9 @@ func (c *Conn) fill(n int) error {
 }
 
 func (c *Conn) more(n int) error {
+	if c.frames {
+		return c.moreFrames(n)
+	}
 	keep := c.r
 	if c.pin >= 0 {
 		keep = c.pin

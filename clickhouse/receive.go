@@ -23,6 +23,9 @@ func (c *Conn) receive(b *block) (uint64, error) {
 			if err := c.skipString(); err != nil {
 				return 0, err
 			}
+			if c.compress {
+				return packet, c.readCompressed(b)
+			}
 			return packet, c.readBlock(b)
 		case serverEndOfStream, serverPong:
 			return packet, nil
@@ -45,7 +48,11 @@ func (c *Conn) receive(b *block) (uint64, error) {
 			}
 		case serverTotals, serverExtremes, serverLog:
 			if err = c.skipString(); err == nil {
-				err = c.readBlock(&c.aside)
+				if c.compress && compressed(packet) {
+					err = c.readCompressed(&c.aside)
+				} else {
+					err = c.readBlock(&c.aside)
+				}
 			}
 		case serverTableColumns:
 			if err = c.skipString(); err == nil {

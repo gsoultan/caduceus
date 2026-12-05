@@ -32,6 +32,11 @@ func newEncoder(c *Conn, t *typeInfo) (encoder, error) {
 		if i >= len(t.elems) {
 			return nil, fmt.Errorf("clickhouse: type %q is malformed", t.text)
 		}
+		if b := t.elems[i].base; b == "Dynamic" || b == "JSON" {
+			// They are sent as another type, which only a column's own
+			// type can name.
+			return nil, fmt.Errorf("clickhouse: a batch cannot insert %s inside %s; insert it with INSERT ... SELECT", b, t.text)
+		}
 		return newEncoder(c, t.elems[i])
 	}
 	switch t.base {
@@ -73,6 +78,12 @@ func newEncoder(c *Conn, t *typeInfo) (encoder, error) {
 		return &tupleEncoder{elems: elems}, nil
 	case "SimpleAggregateFunction":
 		return elem(0)
+	case "Variant":
+		return newVariantEncoder(c, t)
+	case "Dynamic":
+		return &dynamicEncoder{c: c}, nil
+	case "JSON":
+		return &jsonEncoder{}, nil
 	}
 	col, err := newFixed(c, t)
 	if err != nil {
