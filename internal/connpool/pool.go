@@ -13,6 +13,8 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+
+	"github.com/gsoultan/caduceus/internal/leak"
 )
 
 // ErrClosed is a Pool used after Close.
@@ -39,6 +41,10 @@ type Config[C Conn] struct {
 	// it is handed out, without a round trip; an error closes it and the
 	// next is tried.
 	Probe func(c C) error
+	// LeakTimeout and OnLeak report a connection held too long, as package
+	// caduceus's PoolConfig does; zero reports none.
+	LeakTimeout time.Duration
+	OnLeak      func(leak.Report)
 
 	// Limits are already defaulted and validated.
 	Limits
@@ -59,7 +65,8 @@ type Pool[C Conn] struct {
 	done   chan struct{}
 	wg     sync.WaitGroup
 
-	stat counters
+	stat  counters
+	leaks *leak.Tracker
 }
 
 // Member is one of a Pool's connections, with when it was opened and when it
@@ -74,6 +81,7 @@ type Member[C Conn] struct {
 // background.
 func New[C Conn](config Config[C]) *Pool[C] {
 	p := &Pool[C]{config: config, slots: make(chan struct{}, config.MaxConns), done: make(chan struct{})}
+	p.leaks = leak.New(config.LeakTimeout, config.OnLeak)
 	p.wg.Add(1)
 	go p.maintain()
 	return p
@@ -92,6 +100,7 @@ func (p *Pool[C]) Acquire(ctx context.Context, wait func(error) error) (*Member[
 	}
 	if m, ok := p.takeIdle(time.Now()); ok {
 		p.stat.acquired(start)
+		p.leaks.Take(m)
 		return m, nil
 	}
 	m, err := p.connectHolding(ctx)
@@ -99,6 +108,7 @@ func (p *Pool[C]) Acquire(ctx context.Context, wait func(error) error) (*Member[
 		return nil, err
 	}
 	p.stat.acquired(start)
+	p.leaks.Take(m)
 	return m, nil
 }
 
@@ -128,6 +138,7 @@ func (p *Pool[C]) ReleaseUnless(m *Member[C], held *bool) {
 // its slot. It must be called once for each Acquire, unless Hijack was.
 func (p *Pool[C]) Release(m *Member[C]) {
 	defer func() { <-p.slots }()
+	p.leaks.Give(m)
 	p.stat.inUse.Add(-1)
 	if (p.config.MaxConnLifetime > 0 && time.Since(m.born) >= p.config.MaxConnLifetime) || !p.config.Recycle(m.Conn) {
 		p.destroy(m)
@@ -158,6 +169,7 @@ func (p *Pool[C]) ReleaseOnce(m *Member[C]) func() {
 // Hijack takes m out of the pool for good, in place of Release: closing it is
 // then the caller's.
 func (p *Pool[C]) Hijack(m *Member[C]) C {
+	p.leaks.Give(m)
 	p.stat.inUse.Add(-1)
 	p.stat.total.Add(-1)
 	<-p.slots
@@ -181,6 +193,7 @@ func (p *Pool[C]) Close() {
 		p.destroy(m)
 	}
 	p.wg.Wait()
+	p.leaks.Close()
 }
 
 // takeIdle takes the most recently returned idle connection that is still

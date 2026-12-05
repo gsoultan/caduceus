@@ -2,7 +2,10 @@
 
 package wire
 
-import "errors"
+import (
+	"errors"
+	"fmt"
+)
 
 var (
 	// ErrClosed is returned by any operation on a connection that has been
@@ -56,6 +59,14 @@ var (
 	// authentication method that Config.RequireAuth does not allow. Nothing
 	// of the password has been sent.
 	ErrRequireAuth = errors.New("caduceus/wire: the server's authentication method is not allowed by require_auth")
+
+	// ErrCleartextPassword is returned by Connect when the server asks for
+	// the password in the clear over a connection that is not private: not
+	// TLS with the server's certificate verified, GSSAPI encryption, a Unix
+	// socket or loopback. Nothing of the password has been sent. It wraps
+	// ErrRequireAuth. Setting require_auth to a list that allows password,
+	// such as require_auth=password, permits it.
+	ErrCleartextPassword = fmt.Errorf("%w: the server asked for the password in the clear over a connection that is not verified TLS; set require_auth=password to allow it", ErrRequireAuth)
 
 	// ErrChannelBinding is returned by Connect when Config.ChannelBinding is
 	// require and the login would not be bound to the TLS connection: no TLS,
