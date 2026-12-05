@@ -104,12 +104,18 @@ func dialSocket(ctx context.Context, c *Config) (*socketTransport, error) {
 		conn = tc
 	}
 	t := &socketTransport{conn: conn, socket: socket, framed: c.Auth != AuthNoSASL}
-	raw := bufio.NewReaderSize(conn, 64<<10)
-	t.raw, t.in = raw, raw
+	var raw *bufio.Reader
 	if t.framed {
+		// Frame headers come through a small buffer; the payloads, read in
+		// large pieces, pass it by on their way to the 64 KiB one.
+		raw = bufio.NewReaderSize(conn, 4<<10)
 		t.frames = &frameReader{r: raw, max: c.maxMessageSize()}
 		t.in = bufio.NewReaderSize(t.frames, 64<<10)
+	} else {
+		raw = bufio.NewReaderSize(conn, 64<<10)
+		t.in = raw
 	}
+	t.raw = raw
 	t.reader = thrift.NewReader(t.in, c.maxMessageSize())
 	if t.framed {
 		if err := t.w.start(ctx, conn); err != nil {
