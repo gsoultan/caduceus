@@ -25,6 +25,15 @@ type queryOptions struct {
 	hasTimestamp      bool
 	idempotent        bool
 	host              string
+	tracing           bool
+}
+
+// flags are the request header's flags the options ask for.
+func (o *queryOptions) flags() byte {
+	if o.tracing {
+		return flagTracing
+	}
+	return 0
 }
 
 type optionFunc func(*queryOptions)
@@ -69,6 +78,12 @@ func WithTimestamp(t time.Time) QueryOption {
 // connection fails before the answer. Reads are taken to be idempotent.
 func Idempotent() QueryOption {
 	return optionFunc(func(o *queryOptions) { o.idempotent = true })
+}
+
+// WithTracing asks the node to trace the statement; Iter.TraceID then
+// names the trace, which Session.Trace reads.
+func WithTracing() QueryOption {
+	return optionFunc(func(o *queryOptions) { o.tracing = true })
 }
 
 // OnHost sends the statement to one node, by its address as Hosts lists
@@ -140,6 +155,7 @@ type Iter struct {
 	done     bool
 	warnings []string
 	applied  *bool
+	traceIDs []UUID
 }
 
 // fetch runs the statement for the next page.
@@ -152,6 +168,9 @@ func (it *Iter) fetch() {
 	}
 	it.res = res
 	it.warnings = append(it.warnings, res.warnings...)
+	if res.traceID != (UUID{}) {
+		it.traceIDs = append(it.traceIDs, res.traceID)
+	}
 	if res.kind != resultRows {
 		it.done = true
 	}
@@ -257,6 +276,18 @@ func (it *Iter) PageState() []byte {
 	return it.res.meta.pageState
 }
 
+// TraceID names the trace of the query's last page read, with
+// WithTracing; zero without.
+func (it *Iter) TraceID() UUID {
+	if len(it.traceIDs) == 0 {
+		return UUID{}
+	}
+	return it.traceIDs[len(it.traceIDs)-1]
+}
+
+// TraceIDs name the traces of every page read, with WithTracing.
+func (it *Iter) TraceIDs() []UUID { return it.traceIDs }
+
 // Warnings are the warnings the server sent with the query's pages.
 func (it *Iter) Warnings() []string { return it.warnings }
 
@@ -283,6 +314,7 @@ type result struct {
 	err      error
 	keyspace string
 	warnings []string
+	traceID  UUID
 }
 
 func parseResult(f frame) (*result, error) {
@@ -290,7 +322,7 @@ func parseResult(f frame) (*result, error) {
 		return nil, fmt.Errorf("cassandra: unexpected opcode 0x%02x for a result", f.opcode)
 	}
 	r := reader{b: f.body}
-	res := &result{kind: r.int(), warnings: f.warnings}
+	res := &result{kind: r.int(), warnings: f.warnings, traceID: f.traceID}
 	switch res.kind {
 	case resultRows:
 		res.meta = r.readMetadata(false)
@@ -340,12 +372,12 @@ func (s *Session) execute(ctx context.Context, cql string, args []any, o *queryO
 		return nil, ErrClosed
 	}
 	idempotent := o.idempotent || isRead(cql)
-	var routingKey []byte
-	routed := false
+	rt := s.routeFor(cql, args)
+	routed := rt != nil
 	var lastErr error
 	tried := 0
 	for {
-		var hosts []*host
+		var hosts []target
 		if o.host != "" {
 			s.mu.RLock()
 			h := s.hosts[o.host]
@@ -353,9 +385,9 @@ func (s *Session) execute(ctx context.Context, cql string, args []any, o *queryO
 			if h == nil {
 				return nil, fmt.Errorf("cassandra: no host %s", o.host)
 			}
-			hosts = []*host{h}
+			hosts = []target{{h: h, shard: -1}}
 		} else {
-			hosts = s.candidates(routingKey)
+			hosts = s.candidates(rt)
 		}
 		if tried >= len(hosts) {
 			if lastErr == nil {
@@ -363,8 +395,8 @@ func (s *Session) execute(ctx context.Context, cql string, args []any, o *queryO
 			}
 			return nil, lastErr
 		}
-		h := hosts[tried]
-		c, err := s.conn(ctx, h)
+		h := hosts[tried].h
+		c, err := s.conn(ctx, hosts[tried])
 		if err != nil {
 			if ctx.Err() != nil {
 				return nil, ctx.Err()
@@ -377,14 +409,14 @@ func (s *Session) execute(ctx context.Context, cql string, args []any, o *queryO
 			continue
 		}
 		start := time.Now()
-		res, key, err := s.executeOn(ctx, c, cql, args, o, !routed)
+		res, learnt, err := s.executeOn(ctx, c, cql, args, o, rt)
 		if s.config.Tracer != nil {
 			s.config.Tracer.TraceQuery(c.addr, cql, time.Since(start), err)
 		}
-		if key != nil && !routed {
+		if learnt != nil && !routed {
 			// The first try learned the statement's partition: send any
 			// retry to its replicas.
-			routingKey, routed = key, true
+			rt, routed = learnt, true
 		}
 		if err == nil {
 			if res.kind == resultSetKeyspace {
@@ -425,8 +457,9 @@ func isRead(cql string) bool {
 }
 
 // executeOn runs the statement on one connection: as QUERY without
-// arguments, or prepared with them. It returns the routing key it found.
-func (s *Session) executeOn(ctx context.Context, c *conn, cql string, args []any, o *queryOptions, wantKey bool) (*result, []byte, error) {
+// arguments, or prepared with them. It returns the statement's route, and
+// learns from the answer where the partition's tablet is.
+func (s *Session) executeOn(ctx context.Context, c *conn, cql string, args []any, o *queryOptions, rt *route) (*result, *route, error) {
 	keyspace := s.Keyspace()
 	if keyspace != "" && c.currentKeyspace() != keyspace {
 		if err := c.use(ctx, keyspace); err != nil {
@@ -437,7 +470,7 @@ func (s *Session) executeOn(ctx context.Context, c *conn, cql string, args []any
 		var w writer
 		w.longString(cql)
 		s.appendParams(&w, nil, o)
-		f, err := c.roundTrip(ctx, opQuery, w.b)
+		f, err := c.roundTripFlags(ctx, o.flags(), opQuery, w.b)
 		if err != nil {
 			return nil, nil, err
 		}
@@ -445,7 +478,7 @@ func (s *Session) executeOn(ctx context.Context, c *conn, cql string, args []any
 		return res, nil, err
 	}
 	for attempt := 0; ; attempt++ {
-		p, err := c.prepare(ctx, cql)
+		p, err := s.prepare(ctx, c, cql)
 		if err != nil {
 			return nil, nil, err
 		}
@@ -453,27 +486,29 @@ func (s *Session) executeOn(ctx context.Context, c *conn, cql string, args []any
 		if err != nil {
 			return nil, nil, err
 		}
-		var key []byte
-		if wantKey {
-			key = routingKey(p, values)
+		if rt == nil {
+			rt = routeOf(p, values)
 		}
 		var w writer
 		w.shortBytes(p.id)
 		s.appendParams(&w, values, o)
-		f, err := c.roundTrip(ctx, opExecute, w.b)
+		f, err := c.roundTripFlags(ctx, o.flags(), opExecute, w.b)
+		if c.tablets {
+			s.learnTablet(rt, f.payload)
+		}
 		var se *Error
 		if errors.As(err, &se) && se.Code == ErrCodeUnprepared && attempt == 0 {
 			c.forget(cql)
 			continue
 		}
 		if err != nil {
-			return nil, key, err
+			return nil, rt, err
 		}
 		res, err := parseResult(f)
 		if err == nil && res.kind == resultRows && res.meta.noMeta {
 			res.meta.columns = p.result.columns
 		}
-		return res, key, err
+		return res, rt, err
 	}
 }
 

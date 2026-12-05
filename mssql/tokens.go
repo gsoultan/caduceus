@@ -34,7 +34,10 @@ func (c *Conn) otherToken(token byte) error {
 		}
 		return e
 	case tokenInfo:
-		_, err := c.errorToken()
+		e, err := c.errorToken()
+		if err == nil && c.ready && c.config.OnNotice != nil {
+			c.config.OnNotice(e)
+		}
 		return err
 	case tokenEnvChange:
 		return c.envChange()

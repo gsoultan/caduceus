@@ -242,5 +242,8 @@ func (c *Conn) write(b []byte) error {
 		return c.fail(err)
 	}
 	c.awaiting = true
+	c.amu.Lock()
+	c.inFlight = true
+	c.amu.Unlock()
 	return nil
 }

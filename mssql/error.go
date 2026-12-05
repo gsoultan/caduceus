@@ -58,6 +58,10 @@ var (
 	// ErrMalformed is returned when the server sends what the protocol does
 	// not allow. The connection is closed.
 	ErrMalformed = errors.New("mssql: malformed reply")
+
+	// ErrCanceled ends a request that Cancel stopped. The connection, and
+	// any transaction open on it, carry on.
+	ErrCanceled = errors.New("mssql: the request was cancelled")
 )
 
 // joinErrors makes the errors of one reply one error, the first the one

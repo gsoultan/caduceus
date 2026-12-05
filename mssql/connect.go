@@ -64,5 +64,7 @@ func ConnectConfig(ctx context.Context, config *Config) (*Conn, error) {
 		return nil, err
 	}
 	c.ready = true
+	// The login's own reply is read by login, which tracks no Cancel.
+	c.inFlight = false
 	return c, nil
 }

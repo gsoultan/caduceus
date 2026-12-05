@@ -220,6 +220,7 @@ type Column struct {
 
 // metadata is a result's or a prepared statement's column metadata.
 type metadata struct {
+	flags     int32
 	columns   []Column
 	pageState []byte
 	noMeta    bool
@@ -231,6 +232,7 @@ type metadata struct {
 func (r *reader) readMetadata(prepared bool) metadata {
 	var m metadata
 	flags := r.int()
+	m.flags = flags
 	n := int(r.int())
 	if n < 0 || n > len(r.b) {
 		r.err = errMalformed
