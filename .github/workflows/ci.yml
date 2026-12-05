@@ -97,6 +97,10 @@ jobs:
           - ./oracle FuzzReadReply
           - ./druid FuzzRows
           - ./druid FuzzParseConfig
+          - ./druid FuzzRowScan
+          - ./internal/jsontok FuzzSplitArray
+          - ./internal/jsontok FuzzUnquote
+          - ./internal/jsontok FuzzValidNumber
     steps:
       - uses: actions/checkout@v5
       - uses: actions/setup-go@v6
