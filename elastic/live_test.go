@@ -291,6 +291,7 @@ func TestLiveFailover(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	defer c.Close()
 	for range 4 {
 		if _, err := c.Info(t.Context()); err != nil {
 			t.Fatalf("with a dead node first = %v", err)
