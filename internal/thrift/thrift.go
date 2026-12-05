@@ -421,6 +421,13 @@ func (r *Reader) value(typ byte) (any, error) {
 // its bytes are.
 func capped(n int) int { return min(n, 1024) }
 
+// slabSize is the size of the slabs that short strings of a list share, and
+// slabElem the longest string put in one.
+const (
+	slabSize = 32 << 10
+	slabElem = 1 << 10
+)
+
 func (r *Reader) list() (any, error) {
 	elem, err := r.byte1()
 	if err != nil {
@@ -491,11 +498,35 @@ func (r *Reader) list() (any, error) {
 		}
 		return out, nil
 	case String:
+		// Short elements are carved out of shared slabs, so that a column
+		// of many strings costs a few allocations rather than one each.
 		out := make([][]byte, 0, capped(n))
-		for range n {
-			b, err := r.bytes()
+		var slab []byte
+		for i := range n {
+			m, err := r.size(1)
 			if err != nil {
 				return nil, err
+			}
+			if m > slabElem {
+				b, err := r.readN(m)
+				if err != nil {
+					return nil, err
+				}
+				out = append(out, b)
+				continue
+			}
+			if err := r.take(int64(m)); err != nil {
+				return nil, err
+			}
+			if cap(slab)-len(slab) < m {
+				// Guess that the strings left are about this long.
+				slab = make([]byte, 0, max(m, min(slabSize, (n-i)*m)))
+			}
+			start := len(slab)
+			slab = slab[:start+m]
+			b := slab[start : start+m : start+m]
+			if _, err := io.ReadFull(r.r, b); err != nil {
+				return nil, eof(err)
 			}
 			out = append(out, b)
 		}
