@@ -1,9 +1,12 @@
 // Copyright (c) 2026 Gembit Soultan Shirazi <gembit.soultan@gmail.com>. All rights reserved.
 
-// Package cockroach reads CockroachDB's change data capture, its
-// changefeeds, as a cdc.Source. CockroachDB speaks PostgreSQL's protocol, so
-// package caduceus is its driver; this package adds what CockroachDB has of
-// its own.
+// Package cockroach is what CockroachDB needs beyond PostgreSQL's protocol,
+// which package caduceus speaks to it as its driver: connections that skip
+// the protocol 3.2 handshake CockroachDB does not answer (Connect, NewPool,
+// OpenDB), transactions run again on the retryable errors CockroachDB asks
+// clients to handle (ExecuteTx, ExecuteSQLTx), reads of the past and from
+// the nearest replica (ReadAsOf, FollowerRead), and its change data capture,
+// changefeeds, as a cdc.Source (NewChangefeedSource).
 package cockroach
 
 import (
@@ -61,11 +64,16 @@ type ChangefeedOptions struct {
 // so that a DECIMAL or an INT8 keeps its digits, and the rest strings,
 // booleans, objects and arrays.
 //
+// A table of several column families is watched too. Its families are put
+// back together into one change per row; an update holds, in Before and
+// After, the columns of the families it changed.
+//
 // Rangefeeds must be on: SET CLUSTER SETTING kv.rangefeed.enabled = true.
 type ChangefeedSource struct {
 	connString string
 	opts       ChangefeedOptions
 	keys       map[string][]string // table → primary key columns
+	primary    map[string]string   // table → its first column family, if it has several
 
 	conn    *caduceus.Conn
 	rows    *caduceus.Rows
@@ -78,9 +86,18 @@ type ChangefeedSource struct {
 }
 
 type held struct {
-	at     hlc
-	seq    int
-	change cdc.Change
+	at       hlc
+	seq      int
+	table    string // the table's full name
+	key      string // the feed's key, as it wrote it, with the table
+	change   cdc.Change
+	families []image // the row's column families the change touched
+}
+
+// image is one column family's columns before and after a change.
+type image struct {
+	family        string
+	before, after map[string]any
 }
 
 // NewChangefeedSource starts a changefeed on a connection of its own to
@@ -92,7 +109,7 @@ func NewChangefeedSource(ctx context.Context, connString string, opts Changefeed
 	if opts.Resolved <= 0 {
 		opts.Resolved = time.Second
 	}
-	src := &ChangefeedSource{connString: connString, opts: opts, keys: map[string][]string{}}
+	src := &ChangefeedSource{connString: connString, opts: opts, keys: map[string][]string{}, primary: map[string]string{}}
 	if opts.Resume != "" {
 		at, err := parseHLC(string(opts.Resume))
 		if err != nil {
@@ -108,7 +125,7 @@ func NewChangefeedSource(ctx context.Context, connString string, opts Changefeed
 
 // start opens the connection, reads the tables' keys and starts the feed.
 func (src *ChangefeedSource) start(ctx context.Context) error {
-	conn, err := caduceus.Connect(ctx, src.connString, caduceus.Options{})
+	conn, err := Connect(ctx, src.connString, caduceus.Options{})
 	if err != nil {
 		return err
 	}
@@ -119,11 +136,21 @@ func (src *ChangefeedSource) start(ctx context.Context) error {
 			return err
 		}
 		src.keys[full] = cols
+		family, err := primaryFamily(ctx, conn, t)
+		if err != nil {
+			conn.Close(context.Background())
+			return err
+		}
+		src.primary[full] = family
 	}
 	// min_checkpoint_frequency defaults to 30s, which would hold every
 	// change that long.
 	every := "'" + src.opts.Resolved.String() + "'"
-	with := []string{"updated", "diff", "full_table_name", "resolved = " + every, "min_checkpoint_frequency = " + every}
+	// split_column_families lets the feed watch a table of several column
+	// families, which it otherwise refuses; message joins the families of a
+	// row back into one change. A table of one family is reported as
+	// before.
+	with := []string{"updated", "diff", "full_table_name", "split_column_families", "resolved = " + every, "min_checkpoint_frequency = " + every}
 	switch {
 	case !src.resumed.zero():
 		with = append(with, "cursor = '"+src.resumed.String()+"'")
@@ -131,6 +158,9 @@ func (src *ChangefeedSource) start(ctx context.Context) error {
 		with = append(with, "cursor = '"+strconv.FormatInt(src.opts.Cursor.UnixNano(), 10)+".0000000000'")
 	case src.opts.InitialScan:
 		with = append(with, "initial_scan = 'yes'")
+	default:
+		// A feed with no cursor scans the tables first unless told not to.
+		with = append(with, "initial_scan = 'no'")
 	}
 	with = append(with, src.opts.Options...)
 	targets := make([]string, len(src.opts.Tables))
@@ -138,7 +168,9 @@ func (src *ChangefeedSource) start(ctx context.Context) error {
 		targets[i] = quoteName(t)
 	}
 	feedCtx, stop := context.WithCancel(context.Background())
-	rows, err := conn.Query(feedCtx, "EXPERIMENTAL CHANGEFEED FOR "+strings.Join(targets, ", ")+" WITH "+strings.Join(with, ", "))
+	// CREATE CHANGEFEED with no INTO is a sinkless feed: its rows come back
+	// on this connection, as EXPERIMENTAL CHANGEFEED FOR's did.
+	rows, err := conn.Query(feedCtx, "CREATE CHANGEFEED FOR "+strings.Join(targets, ", ")+" WITH "+strings.Join(with, ", "))
 	if err != nil {
 		stop()
 		conn.Close(context.Background())
@@ -183,6 +215,46 @@ func primaryKey(ctx context.Context, conn *caduceus.Conn, table string) ([]strin
 		return nil, "", err
 	}
 	return cols, db + "." + schema + "." + name, nil
+}
+
+// primaryFamily returns the name of a table's first column family when it
+// has several, as the feed reports it; "" when it has one, which the feed
+// reports under the table's own name. SHOW CREATE TABLE writes the families
+// in order, and only when there are several.
+func primaryFamily(ctx context.Context, conn *caduceus.Conn, table string) (string, error) {
+	var create string
+	if err := conn.QueryRow(ctx, "SELECT create_statement FROM [SHOW CREATE TABLE "+quoteName(table)+"]").Scan(&create); err != nil {
+		return "", fmt.Errorf("cockroach: table %s: %w", table, err)
+	}
+	return firstFamily(create), nil
+}
+
+// firstFamily reads the first FAMILY clause of a CREATE TABLE statement.
+func firstFamily(create string) string {
+	for line := range strings.Lines(create) {
+		rest, ok := strings.CutPrefix(strings.TrimSpace(line), "FAMILY ")
+		if !ok {
+			continue
+		}
+		if strings.HasPrefix(rest, `"`) {
+			var b strings.Builder
+			for i := 1; i < len(rest); i++ {
+				if rest[i] == '"' {
+					if i+1 < len(rest) && rest[i+1] == '"' {
+						b.WriteByte('"')
+						i++
+						continue
+					}
+					break
+				}
+				b.WriteByte(rest[i])
+			}
+			return b.String()
+		}
+		name, _, _ := strings.Cut(rest, " ")
+		return name
+	}
+	return ""
 }
 
 // quoteName quotes each part of a dotted name that needs it.
@@ -307,20 +379,22 @@ func (src *ChangefeedSource) message(table, key, value []byte) error {
 	if !src.resumed.zero() && !src.resumed.less(at) {
 		return nil // already handed on before the feed started again
 	}
-	name := string(table)
-	c := cdc.Change{TxID: at.String(), Committed: at.time(), After: v.After, Before: v.Before}
+	name, family := src.tableOf(string(table))
+	id := name + "\x00" + string(key)
+	// A table of several column families is reported one family at a time,
+	// each with that family's columns; the families of one row changed at
+	// one time are one change, which resolve puts together.
+	for i := len(src.held) - 1; i >= 0; i-- {
+		if h := &src.held[i]; h.at == at && h.key == id {
+			h.families = append(h.families, image{family, v.Before, v.After})
+			return nil
+		}
+	}
+	c := cdc.Change{TxID: at.String(), Committed: at.time()}
 	if parts := strings.SplitN(name, ".", 3); len(parts) == 3 {
 		c.Table = cdc.Table{Database: parts[0], Schema: parts[1], Table: parts[2]}
 	} else {
 		c.Table = cdc.Table{Table: name}
-	}
-	switch {
-	case v.After == nil:
-		c.Op = cdc.Delete
-	case v.Before == nil:
-		c.Op = cdc.Insert
-	default:
-		c.Op = cdc.Update
 	}
 	dec = json.NewDecoder(bytes.NewReader(key))
 	dec.UseNumber()
@@ -337,8 +411,85 @@ func (src *ChangefeedSource) message(table, key, value []byte) error {
 		}
 		c.Key[col] = x
 	}
-	src.held = append(src.held, held{at: at, seq: len(src.held), change: c})
+	src.held = append(src.held, held{at: at, seq: len(src.held), table: name, key: id, change: c, families: []image{{family, v.Before, v.After}}})
 	return nil
+}
+
+// assemble puts a change's column families together. The first family of a
+// row is always stored while the row exists, so it alone tells an insert
+// (it had no before) and a delete (it has no after) from an update; a change
+// that left it alone is an update. Another family has no after when the
+// update set all its columns NULL: they are NULL in After, as they are in
+// Before for one that was all NULL. A family the change did not touch is
+// not reported, so an update's Before and After hold only the families it
+// changed.
+func (src *ChangefeedSource) assemble(h held) cdc.Change {
+	c := h.change
+	c.Op = cdc.Update
+	first := src.primary[h.table]
+	for _, f := range h.families {
+		if f.family == first {
+			c.Op = op(f.before, f.after)
+		}
+	}
+	for _, f := range h.families {
+		c.Before = join(c.Before, f.before, f.after)
+		c.After = join(c.After, f.after, f.before)
+	}
+	switch c.Op {
+	case cdc.Insert:
+		c.Before = nil
+	case cdc.Delete:
+		c.After = nil
+	}
+	return c
+}
+
+// tableOf returns the table a feed row names: the name itself, or, for a
+// table of several column families, the name less the family that follows
+// it.
+func (src *ChangefeedSource) tableOf(name string) (table, family string) {
+	if _, ok := src.keys[name]; ok {
+		return name, ""
+	}
+	for t := range src.keys {
+		if strings.HasPrefix(name, t+".") {
+			return t, name[len(t)+1:]
+		}
+	}
+	return name, ""
+}
+
+// op is the operation of a change with these images.
+func op(before, after map[string]any) cdc.Op {
+	switch {
+	case after == nil:
+		return cdc.Delete
+	case before == nil:
+		return cdc.Insert
+	}
+	return cdc.Update
+}
+
+// join adds to dst the columns of image, or, when image is nil, the columns
+// of other as NULL. It returns nil only when nothing was added.
+func join(dst, image, other map[string]any) map[string]any {
+	if image == nil && other == nil {
+		return dst
+	}
+	if dst == nil {
+		dst = map[string]any{}
+	}
+	if image == nil {
+		for k := range other {
+			dst[k] = nil
+		}
+		return dst
+	}
+	for k, v := range image {
+		dst[k] = v
+	}
+	return dst
 }
 
 // resolve hands on, in commit order, the changes at or before at.
@@ -349,7 +500,7 @@ func (src *ChangefeedSource) resolve(at hlc) {
 		n++
 	}
 	for _, h := range src.held[:n] {
-		src.pending = append(src.pending, h.change)
+		src.pending = append(src.pending, src.assemble(h))
 	}
 	src.held = append(src.held[:0], src.held[n:]...)
 	if n > 0 {
