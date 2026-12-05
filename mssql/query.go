@@ -114,12 +114,13 @@ func (c *Conn) query(ctx context.Context, r *Rows, sql string, args []any) error
 			c.leave()
 			return c.fail(ErrMalformed)
 		}
-		err = joinErrors(c.errs)
+		err = c.replyErr()
 		if attempt == 0 && c.stale(err) {
 			continue
 		}
 		// A statement that returned no rows: Rows with no columns.
 		r.done = true
+		r.affected = c.affected
 		r.err = err
 		c.leave()
 		return err
@@ -224,7 +225,7 @@ func (c *Conn) drain() (int64, error) {
 				return 0, err
 			}
 		default:
-			return c.affected, joinErrors(c.errs)
+			return c.affected, c.replyErr()
 		}
 	}
 }

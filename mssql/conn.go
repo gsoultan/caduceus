@@ -6,6 +6,7 @@ import (
 	"context"
 	"fmt"
 	"net"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -78,8 +79,10 @@ type Conn struct {
 	// The reply being read: the errors in it, whether it is over, the rows
 	// its statements changed, and whether a result is being read, whose
 	// DONE counts rows returned rather than changed.
-	errs     []*Error
-	ended    bool
+	errs  []*Error
+	ended bool
+	// canceled is whether the server acknowledged an Attention in it.
+	canceled bool
 	affected int64
 	inResult bool
 	scratch  []byte
@@ -93,6 +96,13 @@ type Conn struct {
 	// ready is a connection logged in: a login cut off is closed without an
 	// Attention, which only a request can take.
 	ready bool
+
+	// amu orders Cancel against the end of a reply. inFlight is a request
+	// sent whole whose reply has not ended; attn an Attention sent whose
+	// acknowledgement has not been read.
+	amu      sync.Mutex
+	inFlight bool
+	attn     bool
 
 	serverVersion uint32
 	database      string
