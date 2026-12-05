@@ -191,7 +191,7 @@ func TestReadSections(t *testing.T) {
 		}
 		return nil
 	}
-	end, err := readSections(h, seg, 0, len(seg), read)
+	end, _, err := readSections(h, seg, 0, 0, len(seg), read)
 	if err != nil || len(got) != 3 || len(sections) != 2 || end != len(seg)-64 {
 		t.Fatalf("%d mutations, sections %v, end %d: %v", len(got), sections, end, err)
 	}
@@ -202,13 +202,13 @@ func TestReadSections(t *testing.T) {
 	}
 	// Only what the index says is synced is read: up to the first section.
 	got, sections = nil, nil
-	if end, err := readSections(h, seg, 0, sections0End(seg, h), read); err != nil || len(got) != 2 || end != sections0End(seg, h) {
+	if end, _, err := readSections(h, seg, 0, 0, sections0End(seg, h), read); err != nil || len(got) != 2 || end != sections0End(seg, h) {
 		t.Errorf("synced part: %d %d %v", len(got), end, err)
 	}
 	// A damaged mutation is an error.
 	bad := slices.Clone(seg)
 	bad[h.size+8+12] ^= 0xff
-	if _, err := readSections(h, bad, 0, len(bad), read); err == nil {
+	if _, _, err := readSections(h, bad, 0, 0, len(bad), read); err == nil {
 		t.Error("a damaged mutation was read")
 	}
 	if _, err := readSegmentHeader(bad[:10]); err == nil {
@@ -277,6 +277,6 @@ func FuzzReadSections(f *testing.F) {
 		if err != nil {
 			return
 		}
-		_, _ = readSections(h, seg, 0, len(seg), func(int, []segmentMutation) error { return nil })
+		_, _, _ = readSections(h, seg, 0, 0, len(seg), func(int, []segmentMutation) error { return nil })
 	})
 }

@@ -12,7 +12,8 @@ Package `caduceus/mongo` is one for MongoDB, change streams included; see
 and ScyllaDB; see [Cassandra and ScyllaDB](#cassandra-and-scylladb). Package
 `caduceus/oracle` is one for Oracle Database,
 LogMiner change data capture included; see [Oracle](#oracle). Package `caduceus/gremlin` is a client for
-Gremlin servers such as JanusGraph and Neptune; see [Gremlin](#gremlin-janusgraph-gremlin-server-and-neptune). Package `caduceus/elastic` is a client for
+Gremlin servers such as JanusGraph and Neptune; see [Gremlin](#gremlin-janusgraph-gremlin-server-and-neptune). Package `caduceus/weaviate` is a client for
+the Weaviate vector database; see [Weaviate](#weaviate). Package `caduceus/elastic` is a client for
 Elasticsearch and OpenSearch; see [Elasticsearch and OpenSearch](#elasticsearch-and-opensearch). Package `caduceus/trino` is a client for
 Trino and PrestoDB; see [Trino and Presto](#trino-and-presto). Package `caduceus/neo4j` is one
 for Neo4j and Memgraph; see [Neo4j and Memgraph](#neo4j-and-memgraph). Package
@@ -36,7 +37,7 @@ err = conn.QueryRow(ctx, "SELECT name FROM users WHERE id = $1", 42).Scan(&name)
 | | |
 | :--- | :--- |
 | **Connect** | URL or key=value strings, `PG*` environment variables, the password file, TLS by `sslmode` (`disable` … `verify-full`), SCRAM-SHA-256, MD5 and cleartext auth, Unix sockets. A SCRAM password goes through SASLprep as PostgreSQL prepares it, so one with full-width letters, a decomposed accent or a no-break space logs in as typed. Several hosts, `host=a,b port=5432,5433` or `postgres://a:5432,b:5433/db`, tried in order, each with its own `ConnectTimeout` and its certificate checked against its own name; a wrong password, a missing database or a missing privilege stops there. `target_session_attrs` = `read-write`, `read-only`, `primary`, `standby` or `prefer-standby`, judged from what PostgreSQL 14 and later report at login, without a round trip. Hooks on `wire.Config`: `DialFunc`, `LookupFunc`, `ValidateConnect`, `AfterConnect`, and `Fallbacks` set directly. `service=` reads the service file (`PGSERVICEFILE`, `~/.pg_service.conf`, then `PGSYSCONFDIR`). `channel_binding` (`disable`, `prefer`, `require`) binds SCRAM to the TLS connection as SCRAM-SHA-256-PLUS. `require_auth` limits the methods the server may ask for, refused before the password is sent. `sslnegotiation=direct` starts TLS at once with ALPN `postgresql` (PostgreSQL 17 and later). `sslpassword` decrypts a client key in OpenSSL's traditional encrypted format. Kerberos (`gss`, and `sspi` answered the same way) through `wire.Config.NewGSS`, which the separate module `caduceus/gss` fills on gokrb5, so caduceus itself still requires nothing; `krbsrvname` and `krbspn` name the server's principal. GSSAPI encryption in place of TLS with `gssencmode` (`prefer`, `require`), where the provider can wrap messages (`wire.GSSWrapper`, which `caduceus/gss` implements with RFC 4121 sealed tokens); `disable`, unlike libpq's default of `prefer`, unless the connection string asks. OAuth (`OAUTHBEARER`, PostgreSQL 18) through `wire.Config.OAuthToken`, a hook asked with `oauth_issuer`, `oauth_client_id`, `oauth_client_secret` and `oauth_scope` for the bearer token; how the token is got, a device flow or a client credentials grant, is the program's, and a token the server refuses fails with what the server said of it. `require_auth` knows `oauth`. `hostaddr` dials an address while the certificate and the password file go by `host`. `keepalives`, `keepalives_idle`, `keepalives_interval`, `keepalives_count` and, on Linux, `tcp_user_timeout` set the socket. `load_balance_hosts=random` shuffles the hosts and each host's addresses. `requirepeer` checks, on Linux, who the server on a Unix socket runs as, before anything is sent. `ssl_min_protocol_version` (TLSv1.2 by default, as in libpq) and `ssl_max_protocol_version`; `sslcrl` and `sslcrldir`, checked against every certificate of the chain, as OpenSSL checks them for libpq; `sslrootcert=system`, the system's roots, which as in libpq means `verify-full` and refuses a weaker `sslmode`; `sslsni=0`, whose name is still checked under `verify-full`, though not sent; `sslcertmode` (`disable`, `allow`, `require`); `sslkeylogfile`, opened per connection. `fallback_application_name`, and `PGOPTIONS`, `PGCLIENTENCODING`, `PGDATESTYLE`, `PGTZ`, `PGGEQO` and the `PG*` variable of every setting above; `requiressl`; `sslcompression`, accepted and ignored as libpq now does. None of these is sent to the server. `scram_client_key` and `scram_server_key` are refused by name |
-| **Protocol** | 3.2 with PostgreSQL 18 and later, whose cancel key is up to 256 bytes where 3.0's is 4; 3.0 with an older server: PostgreSQL 9.3 to 17 offers 3.0 in a NegotiateProtocolVersion. Something in front of the server that knows only 3.0 and refuses 3.2 outright, such as PgBouncer before 1.24, is dialled once more asking for 3.0, which the connection then speaks; `max_protocol_version=3.0` saves that second dial, and `min_protocol_version=3.2` forbids it, failing with `ErrProtocolVersion` instead. A protocol violation names what the server sent and where: `protocol violation: the server sent CommandComplete ('C') before ReadyForQuery, during login`, not the bare `protocol violation`. `min_protocol_version` and `max_protocol_version` (`3.0`, `3.2`, `latest`) bound it, as in libpq 18 |
+| **Protocol** | 3.2 with PostgreSQL 18 and later, whose cancel key is up to 256 bytes where 3.0's is 4; 3.0 with an older server: PostgreSQL 9.3 to 17 offers 3.0 in a NegotiateProtocolVersion. Something in front of the server that knows only 3.0 and refuses 3.2 outright, such as PgBouncer before 1.24, is dialled once more asking for 3.0, which the connection then speaks; `max_protocol_version=3.0` saves that second dial, and `min_protocol_version=3.2` forbids it, failing with `ErrProtocolVersion` instead. A NegotiateProtocolVersion offering the version already in force, which some poolers send whatever they are asked for, changes nothing and the login goes on. A protocol violation names what the server sent and where: `protocol violation: the server sent CommandComplete ('C') before ReadyForQuery, during login`, not the bare `protocol violation`. `min_protocol_version` and `max_protocol_version` (`3.0`, `3.2`, `latest`) bound it, as in libpq 18 |
 | **Query** | `Exec`, `Query`, `QueryRow`, `QueryInto`; parameters always bound server-side, never interpolated. `Exec` returns a `CommandTag`, whose `RowsAffected` counts the rows touched. Named arguments: pass `NamedArgs{"id": 42}` as the only argument and write `@id` in the SQL; `StrictNamedArgs` refuses a name that is missing or unused. Any `QueryRewriter` given as the only argument rewrites the statement first |
 | **Results** | `CollectRows`, `AppendRows`, `CollectOneRow`, `CollectExactlyOneRow`, `ForEachRow`; rows into scalars (`RowTo`), maps (`RowToMap`) and structs by name or position (`RowToStructByName`, `…ByNameLax`, `…ByPos`, and `RowToAddrOf…` for pointers); `Rows.Values` decodes a row to Go values. `Options.ResultFormat` chooses the format each column is asked for in, for a caller that decodes `RawValues` itself |
 | **Transactions** | `Begin`, `BeginTx` with isolation level, read-only and deferrable; nested transactions as savepoints; idempotent `Commit` / `Rollback`. `BeginFunc` and `BeginTxFunc` run a function in a transaction, committing on nil and rolling back on an error or a panic |
@@ -1013,6 +1014,47 @@ results, err := client.Submit(ctx,
 CI tests against JanusGraph 1.1 and Gremlin Server 3.7, with TLS and a
 login.
 
+## Weaviate
+
+Package `caduceus/weaviate` is a client for the Weaviate vector database over
+its REST and GraphQL API, standard library only, in the same module.
+
+```go
+import "github.com/gsoultan/caduceus/weaviate"
+
+client, err := weaviate.Connect(ctx, "weaviate://api-key@localhost:8080")
+if err != nil {
+	return err
+}
+defer client.Close()
+
+err = client.CreateClass(ctx, weaviate.Class{
+	Class:      "Article",
+	Vectorizer: "none",
+	Properties: []weaviate.Property{{Name: "title", DataType: []string{"text"}}},
+})
+_, err = client.BatchCreate(ctx, []weaviate.Object{
+	{Class: "Article", Properties: map[string]any{"title": "Go"}, Vector: embedding},
+})
+hits, err := client.Search(ctx, weaviate.GetRequest{
+	Class: "Article", Properties: []string{"title"}, Additional: []string{"distance"},
+	NearVector: &weaviate.NearVector{Vector: query}, Limit: 5,
+	Where: weaviate.Like("title", "G*"),
+})
+```
+
+| | |
+| :--- | :--- |
+| **Connect** | `weaviate://api-key@host:8080`, `weaviates://` for HTTPS; `api_key`, `tls=true` or `insecure`, `timeout`. `Config.Header` carries a vectorizer module's own key. The API key is never sent to another host on a redirect, nor shown in an error |
+| **Schema** | `CreateClass` with properties, vectorizers, vector index settings, named vectors and multi-tenancy; `Class`, `Classes`, `ClassExists`, `DeleteClass`, `AddProperty`; tenants |
+| **Objects** | `Create`, `Get` (with vectors), `Exists`, `Replace`, `Merge`, `Delete`; `BatchCreate` with each object's failure in a `*BatchError`; `BatchDelete` by filter |
+| **Search** | `Search` from a `GetRequest`: `NearVector`, `NearObject`, `BM25` and `Hybrid`, named target vectors, filters, limit, offset, cursor paging with `After`, autocut and tenants; `Count`; `GraphQL` for queries of your own |
+| **Filters** | `Eq`, `Ne`, `Gt`, `Gte`, `Lt`, `Lte`, `Like`, `ContainsAny`, `ContainsAll`, `IsNull`, `And`, `Or`, over text, numbers, booleans, dates and arrays. Names are checked and values quoted, so a value cannot change a query (fuzzed) |
+| **Errors** | `*weaviate.Error` with the HTTP status and Weaviate's messages; `IsNotFound`; `*GraphQLError`. A response past 64 MiB is refused |
+
+CI tests against Weaviate 1.28 and the latest release, with API key
+authentication.
+
 ## Elasticsearch and OpenSearch
 
 Package `caduceus/elastic` is a client for Elasticsearch and OpenSearch over
@@ -1162,6 +1204,7 @@ CI tests against Neo4j 5, Neo4j 4.4 and Memgraph.
 | `caduceus/oracle` | Oracle Database: `Conn`, `Rows`, `Row`, `Tx`, `Config` and `ParseConfig`, `Number`, `Out`, `LogMinerSource`, TNS, TTC and the O5LOGON login |
 | `caduceus/oracle/stdlib` | the `database/sql` driver for Oracle, registered as `caduceus-oracle` |
 | `caduceus/gremlin` | Gremlin servers (JanusGraph, Gremlin Server, Neptune): `Client`, `Conn`, `Config` and `ParseConfig`, `Submit`, `Stream`, `Vertex`, `Edge`, `Path`, `Error`, over a WebSocket with GraphSON 3.0 |
+| `caduceus/weaviate` | Weaviate: `Client`, `Config` and `ParseConfig`, `Class`, `Object`, `GetRequest`, `Where` and its builders, `Error`, over REST and GraphQL |
 | `caduceus/elastic` | Elasticsearch and OpenSearch: `Client`, `Config` and `ParseConfig`, documents, `Bulk`, `Search`, `Scroll`, `KNN`, `SQL`, `Error` |
 | `caduceus/trino` | Trino and PrestoDB: `Client`, `Config` and `ParseConfig`, `Query`, `Exec`, `Rows`, `Type` and `ParseType`, `Literal`, `Assign`, `Error`, over HTTP |
 | `caduceus/neo4j` | Neo4j and Memgraph: `Conn`, `Pool`, `Result`, `Record`, `Tx`, `Config` and `ParseConfig`, `Node`, `Relationship`, `Path` and the temporal and spatial types, Bolt 4.4 and 5.0 to 5.4, PackStream |
@@ -1181,6 +1224,7 @@ CASSANDRA_URL='cassandra://cassandra:…@127.0.0.1:9042' CASSANDRA_CDC_DIR=/var/
 COCKROACH_URL='postgres://root@127.0.0.1:26257/defaultdb?sslmode=disable' go test -race ./cockroach/...  # CockroachDB
 ORACLE_URL='oracle://app:…@127.0.0.1:1521/FREEPDB1' ORACLE_LOGMINER_URL='oracle://system:…@127.0.0.1:1521/FREEPDB1' go test -race ./oracle/...  # Oracle
 GREMLIN_URL='gremlin://127.0.0.1:8182/gremlin' go test -race ./gremlin/...  # JanusGraph or Gremlin Server
+WEAVIATE_URL='weaviate://key@127.0.0.1:8080' go test -race ./weaviate/...  # Weaviate
 ELASTIC_URL='http://elastic:…@127.0.0.1:9200' go test -race ./elastic/...  # Elasticsearch or OpenSearch
 TRINO_URL='http://test@127.0.0.1:8080' go test -race ./trino/...  # Trino
 NEO4J_URL='neo4j://neo4j:…@127.0.0.1:7687' go test -race ./neo4j/...  # Neo4j or Memgraph

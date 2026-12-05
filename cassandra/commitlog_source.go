@@ -76,6 +76,7 @@ type CommitLogSource struct {
 	header segmentHeader
 	buf    []byte // the segment's bytes read so far
 	from   int    // the next section's marker offset
+	ufrom  int    // from, counted in uncompressed bytes
 	done   bool   // the segment is complete and read to its end
 
 	skipSection, skipEnd int // what Resume already covers in seg
@@ -261,11 +262,26 @@ func (src *CommitLogSource) read(ctx context.Context) (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	if synced > len(src.buf) {
+	// An uncompressed segment is preallocated: what is synced is read. A
+	// compressed one is written a section at a time, and its index counts
+	// uncompressed bytes, not the file's: what is written so far is read,
+	// and readSections takes the sections that are synced.
+	want := synced
+	if src.header.compressor != "" {
+		info, err := src.file.Stat()
+		if err != nil {
+			return false, err
+		}
+		want = int(info.Size())
+	}
+	if want > len(src.buf) {
 		n := len(src.buf)
-		src.buf = slices.Grow(src.buf, synced-n)[:synced]
-		if _, err := src.file.ReadAt(src.buf[n:], int64(n)); err != nil && !errors.Is(err, io.EOF) {
-			src.buf = src.buf[:n]
+		src.buf = slices.Grow(src.buf, want-n)[:want]
+		m, err := src.file.ReadAt(src.buf[n:], int64(n))
+		// Only the bytes read are kept: a byte not yet there is read again
+		// at the next poll, never taken as a zero.
+		src.buf = src.buf[:n+m]
+		if err != nil && !errors.Is(err, io.EOF) {
 			return false, err
 		}
 	}
@@ -281,7 +297,7 @@ func (src *CommitLogSource) read(ctx context.Context) (bool, error) {
 		}
 	}
 	before := src.from
-	src.from, err = readSections(src.header, src.buf, src.from, synced, func(section int, muts []segmentMutation) error {
+	src.from, src.ufrom, err = readSections(src.header, src.buf, src.from, src.ufrom, synced, func(section int, muts []segmentMutation) error {
 		return src.section(ctx, section, muts)
 	})
 	if err != nil {
@@ -308,7 +324,7 @@ func (src *CommitLogSource) open(id int64) error {
 	if id != src.seg {
 		src.skipSection, src.skipEnd = 0, 0
 	}
-	src.seg, src.file, src.header, src.buf, src.from, src.done = id, f, segmentHeader{}, src.buf[:0], 0, false
+	src.seg, src.file, src.header, src.buf, src.from, src.ufrom, src.done = id, f, segmentHeader{}, src.buf[:0], 0, 0, false
 	return nil
 }
 
