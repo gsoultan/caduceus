@@ -157,6 +157,9 @@ func (c *Conn) fail(err error) error {
 // written whole or not at all within attentionTimeout, and nothing is waited
 // for in reply, since the connection is closed right after.
 func (c *Conn) attention() {
+	// The watcher's interruption may still be on its way: if it ran after
+	// the deadline below, it would cut the Attention off before it is sent.
+	c.watcher.disarm()
 	_ = c.netConn.SetWriteDeadline(time.Now().Add(attentionTimeout))
 	var packet [headerSize]byte
 	putHeader(packet[:], packetAttention, statusEOM, headerSize, 1)
