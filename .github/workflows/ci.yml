@@ -106,6 +106,11 @@ jobs:
           - ./oracle FuzzReadReply
           - ./redis FuzzReply
           - ./redis FuzzParseConfig
+          - ./milvus FuzzDecodeColumn
+          - ./milvus FuzzParseConfig
+          - ./qdrant FuzzDecodePoint
+          - ./qdrant FuzzParseConfig
+          - ./internal/protowire FuzzEach
           - ./weaviate FuzzQueryQuoting
           - ./weaviate FuzzParseConfig
           - ./elastic FuzzParseConfig
@@ -470,6 +475,52 @@ jobs:
           esac
           for i in $(seq 1 30); do docker exec redis redis-cli -a caduceus-pass --no-auth-warning ping 2>/dev/null | grep -q PONG && break; sleep 1; done
       - run: go test -race -count=1 ./redis/...
+
+  live-qdrant:
+    name: Against Qdrant ${{ matrix.version }}
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        version: ['v1.13.0', 'latest']
+    env:
+      QDRANT_URL: qdrant://127.0.0.1:6334?api_key=caduceus-key
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-go@v6
+        with:
+          go-version: ${{ env.GO_VERSION }}
+      - name: Start Qdrant
+        run: |
+          docker run -d --name qdrant -p 6333:6333 -p 6334:6334 -e QDRANT__SERVICE__API_KEY=caduceus-key qdrant/qdrant:${{ matrix.version }}
+          for i in $(seq 1 60); do curl -sf http://127.0.0.1:6333/readyz >/dev/null && break; sleep 1; done
+      - run: go test -race -count=1 ./qdrant/... ./internal/grpcx/... ./internal/protowire/...
+
+  live-milvus:
+    name: Against Milvus ${{ matrix.version }}
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        version: ['v2.4.17', 'v2.5.4']
+    env:
+      MILVUS_URL: milvus://root:Milvus@127.0.0.1:19530
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-go@v6
+        with:
+          go-version: ${{ env.GO_VERSION }}
+      - name: Start Milvus
+        run: |
+          # Standalone, with its etcd embedded and its storage local.
+          printf 'listen-client-urls: http://0.0.0.0:2379\nadvertise-client-urls: http://0.0.0.0:2379\n' > embedEtcd.yaml
+          docker run -d --name milvus --security-opt seccomp:unconfined \
+            -e ETCD_USE_EMBED=true -e ETCD_DATA_DIR=/var/lib/milvus/etcd -e ETCD_CONFIG_PATH=/milvus/configs/embedEtcd.yaml \
+            -e COMMON_STORAGETYPE=local -e COMMON_SECURITY_AUTHORIZATIONENABLED=true \
+            -v "$PWD/embedEtcd.yaml:/milvus/configs/embedEtcd.yaml" \
+            -p 19530:19530 -p 9091:9091 milvusdb/milvus:${{ matrix.version }} milvus run standalone
+          for i in $(seq 1 120); do curl -sf http://127.0.0.1:9091/healthz >/dev/null && break; sleep 2; done
+      - run: go test -race -count=1 ./milvus/... ./internal/grpcx/... ./internal/protowire/...
 
   live-weaviate:
     name: Against Weaviate ${{ matrix.version }}
