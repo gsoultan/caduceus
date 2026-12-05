@@ -11,7 +11,8 @@ Package `caduceus/mongo` is one for MongoDB, change streams included; see
 [MongoDB](#mongodb). Package `caduceus/cassandra` is one for Apache Cassandra
 and ScyllaDB; see [Cassandra and ScyllaDB](#cassandra-and-scylladb). Package
 `caduceus/oracle` is one for Oracle Database,
-LogMiner change data capture included; see [Oracle](#oracle). Package `caduceus/qdrant` is a client for
+LogMiner change data capture included; see [Oracle](#oracle). Package `caduceus/arangodb` is a client for
+ArangoDB; see [ArangoDB](#arangodb). Package `caduceus/qdrant` is a client for
 the Qdrant vector database; see [Qdrant](#qdrant). Package `caduceus/milvus` is a client for
 the Milvus vector database; see [Milvus](#milvus). Package `caduceus/weaviate` is a client for
 the Weaviate vector database; see [Weaviate](#weaviate). Package `caduceus/elastic` is a client for
@@ -984,6 +985,34 @@ err = conn.QueryRow(ctx, "SELECT name FROM users WHERE id = :1", 42).Scan(&name)
 CI tests against Oracle 23ai Free. The protocol is the one 12.2 and later
 speak, so 19c and 21c should work as well.
 
+## ArangoDB
+
+Package `caduceus/arangodb` is a client for ArangoDB's HTTP API, standard
+library only, in the same module.
+
+```go
+import "github.com/gsoultan/caduceus/arangodb"
+
+client, err := arangodb.Connect(ctx, "arangodb://root:secret@localhost:8529/shop")
+if err != nil {
+	return err
+}
+defer client.Close()
+
+names, err := arangodb.All[string](ctx, client,
+	"FOR u IN users FILTER u.age >= @min RETURN u.name", map[string]any{"min": 21})
+```
+
+| | |
+| :--- | :--- |
+| **Connect** | `arangodb://user:password@host:8529/database`, `arangodbs://` for HTTPS, with basic authentication; `Use` reaches another database over the same connections. The password never follows a redirect to another host |
+| **AQL** | `Query` and `QueryWith` with bind parameters (`@value`, `@@collection`); a `Cursor` fetches a batch at a time (`batch_size`), and `Close` frees one left unread on the server, even after its context is done. Options for counts, full counts, streaming cursors, a server-side time limit and a memory limit. `All[T]` decodes every result |
+| **Documents** | `CreateDocument`, `ReadDocument`, `UpdateDocument`, `ReplaceDocument` and `RemoveDocument`, with `If-Match` revisions, `waitForSync` and the written document returned |
+| **Schema** | Collections (document and edge), databases, and named graphs with their edge definitions |
+| **Errors** | `*arangodb.Error` with the HTTP status, ArangoDB's error number and its message; `IsNotFound`, `IsConflict` and `IsPreconditionFailed`. Responses are bounded at 64 MiB |
+
+CI tests against ArangoDB 3.11 and 3.12.
+
 ## Qdrant
 
 Package `caduceus/qdrant` is a client for the Qdrant vector database over its
@@ -1261,6 +1290,7 @@ CI tests against Neo4j 5, Neo4j 4.4 and Memgraph.
 | `caduceus/cockroach` | CockroachDB: `Connect`, `NewPool` and `OpenDB` without the 3.2 handshake, transaction retries (`ExecuteTx`, `ExecuteSQLTx`, `Retrier`), reads `AS OF SYSTEM TIME` (`ReadAsOf`), changefeeds as a `cdc.Source` (`ChangefeedSource`) |
 | `caduceus/oracle` | Oracle Database: `Conn`, `Rows`, `Row`, `Tx`, `Config` and `ParseConfig`, `Number`, `Out`, `LogMinerSource`, TNS, TTC and the O5LOGON login |
 | `caduceus/oracle/stdlib` | the `database/sql` driver for Oracle, registered as `caduceus-oracle` |
+| `caduceus/arangodb` | ArangoDB: `Client`, `Config` and `ParseConfig`, `Query`, `Cursor`, `All`, documents, collections, databases and graphs, `Error`, over HTTP |
 | `caduceus/qdrant` | Qdrant: `Client`, `Config` and `ParseConfig`, collections, `Point`, `Search`, `Filter` and its conditions, `Error`, over gRPC |
 | `caduceus/milvus` | Milvus: `Client`, `Config` and `ParseConfig`, `Schema`, `Column`, `Index`, `Search`, `Query`, `ResultSet`, `Error`, over gRPC |
 | `caduceus/weaviate` | Weaviate: `Client`, `Config` and `ParseConfig`, `Class`, `Object`, `GetRequest`, `Where` and its builders, `Error`, over REST and GraphQL |
@@ -1282,6 +1312,7 @@ MONGO_URL='mongodb://root:…@127.0.0.1:27017/' go test -race ./mongo/...  # Mon
 CASSANDRA_URL='cassandra://cassandra:…@127.0.0.1:9042' CASSANDRA_CDC_DIR=/var/lib/cassandra/cdc_raw go test -race ./cassandra/...  # Cassandra or ScyllaDB
 COCKROACH_URL='postgres://root@127.0.0.1:26257/defaultdb?sslmode=disable' go test -race ./cockroach/...  # CockroachDB
 ORACLE_URL='oracle://app:…@127.0.0.1:1521/FREEPDB1' ORACLE_LOGMINER_URL='oracle://system:…@127.0.0.1:1521/FREEPDB1' go test -race ./oracle/...  # Oracle
+ARANGO_URL='arangodb://root:secret@127.0.0.1:8529' go test -race ./arangodb/...  # ArangoDB
 QDRANT_URL='qdrant://127.0.0.1:6334?api_key=…' go test -race ./qdrant/...  # Qdrant
 MILVUS_URL='milvus://root:Milvus@127.0.0.1:19530' go test -race ./milvus/...  # Milvus
 WEAVIATE_URL='weaviate://key@127.0.0.1:8080' go test -race ./weaviate/...  # Weaviate
