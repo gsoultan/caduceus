@@ -103,6 +103,7 @@ jobs:
           - ./oracle FuzzParseRedo
           - ./oracle FuzzNumber
           - ./oracle FuzzReadReply
+          - ./elastic FuzzParseConfig
           - ./trino FuzzParseType
           - ./trino FuzzParseConfig
           - ./trino FuzzConvertJSON
@@ -407,6 +408,32 @@ jobs:
           for i in $(seq 1 30); do docker exec mongo mongosh --quiet --eval 'db.hello().isWritablePrimary' | grep -q true && break; sleep 1; done
           docker exec mongo mongosh --quiet --eval 'db.getSiblingDB("admin").createUser({user:"root",pwd:"s3cr\u00e9t",roles:["root"]})'
       - run: go test -race -count=1 ./mongo/...
+
+  live-elastic:
+    name: Against ${{ matrix.name }}
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: Elasticsearch 8
+            run: docker run -d --name search -p 9200:9200 -e discovery.type=single-node -e ELASTIC_PASSWORD=caduceus-secret -e xpack.security.http.ssl.enabled=false -e ES_JAVA_OPTS='-Xms1g -Xmx1g' docker.elastic.co/elasticsearch/elasticsearch:8.17.0
+            url: http://elastic:caduceus-secret@127.0.0.1:9200
+          - name: OpenSearch 2
+            run: docker run -d --name search -p 9200:9200 -e discovery.type=single-node -e DISABLE_SECURITY_PLUGIN=true -e DISABLE_INSTALL_DEMO_CONFIG=true -e OPENSEARCH_JAVA_OPTS='-Xms1g -Xmx1g' opensearchproject/opensearch:2.18.0
+            url: opensearch://127.0.0.1:9200
+    env:
+      ELASTIC_URL: ${{ matrix.url }}
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-go@v6
+        with:
+          go-version: ${{ env.GO_VERSION }}
+      - name: Start the cluster
+        run: |
+          ${{ matrix.run }}
+          for i in $(seq 1 120); do curl -sf -u elastic:caduceus-secret 'http://127.0.0.1:9200/_cluster/health?wait_for_status=yellow&timeout=1s' >/dev/null && break; sleep 2; done
+      - run: go test -race -count=1 ./elastic/...
 
   live-trino:
     name: Against Trino ${{ matrix.version }}
