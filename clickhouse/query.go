@@ -33,7 +33,7 @@ func (c *Conn) query(ctx context.Context, sql string, args []any) (*Rows, error)
 		return nil, err
 	}
 	r := &Rows{c: c, b: &c.result, row: -1}
-	if err := c.sendQuery(sql, args); err != nil {
+	if err := c.sendQuery(ctx, sql, args); err != nil {
 		c.leave()
 		return nil, err
 	}
@@ -67,7 +67,7 @@ func (c *Conn) exec(ctx context.Context, sql string, args []any) (Result, error)
 		return Result{}, err
 	}
 	defer c.leave()
-	if err := c.sendQuery(sql, args); err != nil {
+	if err := c.sendQuery(ctx, sql, args); err != nil {
 		return Result{}, err
 	}
 	if err := c.drain(&c.aside); err != nil {
@@ -92,28 +92,39 @@ func (c *Conn) drain(b *block) error {
 
 // sendQuery sends a Query packet, and the empty block that says no external
 // tables follow.
-func (c *Conn) sendQuery(sql string, args []any) error {
+func (c *Conn) sendQuery(ctx context.Context, sql string, args []any) error {
 	query, params, err := c.binder.bind(sql, args, c.revision >= revParameters)
 	if err != nil {
 		return err
 	}
 	if c.preamble == nil {
 		c.preamble = c.appendPreamble(nil)
+		c.postamble = c.appendPostamble(nil)
 	}
+	options, _ := ctx.Value(queryOptionsKey{}).(*queryOptions)
 	b := appendUvarint(c.wbuf[:0], clientQuery)
-	b = appendString(b, "")
+	if options != nil {
+		b = appendString(b, options.id)
+	} else {
+		b = appendString(b, "")
+	}
 	b = append(b, c.preamble...)
+	if options != nil && options.settings != nil {
+		b = append(b, encodeSettings(merged(c.config.Settings, options.settings))...)
+	} else {
+		b = append(b, c.settings...)
+	}
+	b = append(b, c.postamble...)
 	b = appendString(b, query)
 	if c.revision >= revParameters {
 		b = append(b, params...)
 	}
-	c.wbuf = appendEmptyBlock(b)
+	c.wbuf = c.appendEmptyBlock(b)
 	return c.send()
 }
 
 // appendPreamble appends what every Query packet of the connection carries
-// between its id and its SQL: the client's description, the settings, the
-// stage and the compression.
+// between its id and its settings: the client's description.
 func (c *Conn) appendPreamble(b []byte) []byte {
 	rev := c.revision
 	b = append(b, queryKindInitial)
@@ -147,21 +158,19 @@ func (c *Conn) appendPreamble(b []byte) []byte {
 		b = appendUvarint(b, 0)
 		b = appendUvarint(b, 0)
 	}
-	b = append(b, c.settings...)
-	if rev >= revInterserverSecret {
+	return b
+}
+
+// appendPostamble appends what every Query packet carries between its
+// settings and its SQL: the stage and the compression.
+func (c *Conn) appendPostamble(b []byte) []byte {
+	if c.revision >= revInterserverSecret {
 		b = appendString(b, "")
 	}
 	b = appendUvarint(b, stageComplete)
-	return appendUvarint(b, 0) // no compression
-}
-
-// appendEmptyBlock appends a Data packet of no columns and no rows, which
-// ends the external tables after a query and the data of an INSERT.
-func appendEmptyBlock(b []byte) []byte {
-	b = appendUvarint(b, clientData)
-	b = appendString(b, "")
-	b = appendBlockInfo(b)
-	b = appendUvarint(b, 0)
+	if c.compress {
+		return appendUvarint(b, 1)
+	}
 	return appendUvarint(b, 0)
 }
 
@@ -186,8 +195,25 @@ func encodeSettings(settings map[string]string) []byte {
 		b = appendUvarint(b, settingFlagImportant)
 		b = appendString(b, settings[name])
 	}
+	// JSON columns come as their text, which the driver reads, rather than
+	// in the layout of their paths. Not flagged important, so that a server
+	// that has no JSON type, and no such setting, ignores it.
+	// Its 64-bit integers as numbers, not strings, as the type has them.
+	for _, s := range [...][2]string{{settingJSONAsString, "1"}, {settingJSONQuote64, "0"}} {
+		if _, ok := settings[s[0]]; !ok {
+			b = appendString(b, s[0])
+			b = appendUvarint(b, 0)
+			b = appendString(b, s[1])
+		}
+	}
 	return appendString(b, "")
 }
+
+// settingJSONAsString asks for JSON columns as text.
+const (
+	settingJSONAsString = "output_format_native_write_json_as_string"
+	settingJSONQuote64  = "output_format_json_quote_64bit_integers"
+)
 
 // hostname is the client's host name, which the server's query log records.
 var hostname, _ = os.Hostname()
