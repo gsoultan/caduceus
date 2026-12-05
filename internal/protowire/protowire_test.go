@@ -87,3 +87,33 @@ func FuzzEach(f *testing.F) {
 		_ = bytes.Equal
 	})
 }
+
+func TestPackedRoundTrip(t *testing.T) {
+	var e Encoder
+	e.PackedDoubles(1, []float64{0.5, -2})
+	e.PackedInt64s(2, []int64{-1, 300})
+	e.PackedBools(3, []bool{true, false})
+	var doubles []float64
+	var ints, bools []uint64
+	err := Each(e.Buf, func(f Field) error {
+		var err error
+		switch f.Num {
+		case 1:
+			doubles, err = f.Doubles(doubles)
+		case 2:
+			ints, err = f.Uvarints(ints)
+		case 3:
+			bools, err = f.Uvarints(bools)
+		}
+		return err
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(doubles) != 2 || doubles[1] != -2 || len(ints) != 2 || int64(ints[0]) != -1 || ints[1] != 300 || len(bools) != 2 || bools[0] != 1 || bools[1] != 0 {
+		t.Errorf("%v %v %v", doubles, ints, bools)
+	}
+	if _, err := (Field{Wire: Bytes, Bytes: make([]byte, 7)}).Doubles(nil); err != ErrMalformed {
+		t.Errorf("7 bytes of doubles: %v", err)
+	}
+}

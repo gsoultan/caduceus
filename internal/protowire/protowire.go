@@ -86,6 +86,18 @@ func (e *Encoder) PackedFloats(field int, v []float32) {
 	}
 }
 
+// PackedDoubles writes a packed repeated double field; nothing for none.
+func (e *Encoder) PackedDoubles(field int, v []float64) {
+	if len(v) == 0 {
+		return
+	}
+	e.tag(field, Bytes)
+	e.Buf = binary.AppendUvarint(e.Buf, uint64(8*len(v)))
+	for _, f := range v {
+		e.Buf = binary.LittleEndian.AppendUint64(e.Buf, math.Float64bits(f))
+	}
+}
+
 // PackedUvarints writes a packed repeated varint field; nothing for none.
 func (e *Encoder) PackedUvarints(field int, v []uint64) {
 	if len(v) == 0 {
@@ -99,6 +111,39 @@ func (e *Encoder) PackedUvarints(field int, v []uint64) {
 	e.Buf = binary.AppendUvarint(e.Buf, uint64(n))
 	for _, x := range v {
 		e.Buf = binary.AppendUvarint(e.Buf, x)
+	}
+}
+
+// PackedInt64s writes a packed repeated int64 or int32 field, negative
+// values sign-extended to ten bytes as protobuf has it; nothing for none.
+func (e *Encoder) PackedInt64s(field int, v []int64) {
+	if len(v) == 0 {
+		return
+	}
+	n := 0
+	for _, x := range v {
+		n += uvarintLen(uint64(x))
+	}
+	e.tag(field, Bytes)
+	e.Buf = binary.AppendUvarint(e.Buf, uint64(n))
+	for _, x := range v {
+		e.Buf = binary.AppendUvarint(e.Buf, uint64(x))
+	}
+}
+
+// PackedBools writes a packed repeated bool field; nothing for none.
+func (e *Encoder) PackedBools(field int, v []bool) {
+	if len(v) == 0 {
+		return
+	}
+	e.tag(field, Bytes)
+	e.Buf = binary.AppendUvarint(e.Buf, uint64(len(v)))
+	for _, b := range v {
+		if b {
+			e.Buf = append(e.Buf, 1)
+		} else {
+			e.Buf = append(e.Buf, 0)
+		}
 	}
 }
 
@@ -164,6 +209,23 @@ func (f Field) Floats(dst []float32) ([]float32, error) {
 		}
 		for i := 0; i < len(f.Bytes); i += 4 {
 			dst = append(dst, math.Float32frombits(binary.LittleEndian.Uint32(f.Bytes[i:])))
+		}
+		return dst, nil
+	}
+	return dst, ErrMalformed
+}
+
+// Doubles reads a repeated double field, packed or not, appending to dst.
+func (f Field) Doubles(dst []float64) ([]float64, error) {
+	switch f.Wire {
+	case Fixed64:
+		return append(dst, f.Double()), nil
+	case Bytes:
+		if len(f.Bytes)%8 != 0 {
+			return dst, ErrMalformed
+		}
+		for i := 0; i < len(f.Bytes); i += 8 {
+			dst = append(dst, math.Float64frombits(binary.LittleEndian.Uint64(f.Bytes[i:])))
 		}
 		return dst, nil
 	}
