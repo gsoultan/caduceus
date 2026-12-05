@@ -251,6 +251,7 @@ func TestLiveAuthAndCancel(t *testing.T) {
 		t.Errorf("a cancelled call = %v", err)
 	}
 	dead, _ := NewClient(Config{Address: "127.0.0.1:1"})
+	defer dead.Close()
 	var e *Error
 	if _, err := dead.Health(t.Context()); !errors.As(err, &e) || e.Code != CodeUnavailable {
 		t.Errorf("no server = %v", err)
