@@ -9,6 +9,7 @@ import (
 	"strconv"
 	"time"
 
+	"github.com/gsoultan/caduceus/internal/leak"
 	"github.com/gsoultan/caduceus/wire"
 )
 
@@ -76,7 +77,24 @@ type PoolConfig struct {
 	// DefaultPoolResetTimeout; it cannot be turned off, and a negative one
 	// is refused.
 	ResetTimeout time.Duration
+
+	// LeakTimeout, if positive, reports each connection held longer than
+	// this, once: rows not read to the end or closed, a QueryRow not
+	// scanned, a batch not closed, a transaction not committed or rolled
+	// back, or an Acquire not released. Such a connection is never given
+	// back, and a pool that loses MaxConns of them leaves every call
+	// waiting. The report goes to OnLeak, or as a warning to log/slog's
+	// default logger if OnLeak is nil, with the stack of the call that took
+	// the connection. Each call records that stack, a microsecond or so,
+	// so it is off by default; a few minutes, longer than any transaction
+	// meant to run, is a sensible value.
+	LeakTimeout time.Duration
+	OnLeak      func(LeakReport)
 }
+
+// LeakReport is a connection held longer than PoolConfig.LeakTimeout: how
+// long it had been held, and the stack of the call that took it.
+type LeakReport = leak.Report
 
 // The connection string settings ParsePoolConfig reads, named as pgxpool and
 // nextar name them, so a string written for either works here. wire.ParseConfig
