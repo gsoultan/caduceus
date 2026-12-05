@@ -11,7 +11,8 @@ Package `caduceus/mongo` is one for MongoDB, change streams included; see
 [MongoDB](#mongodb). Package `caduceus/cassandra` is one for Apache Cassandra
 and ScyllaDB; see [Cassandra and ScyllaDB](#cassandra-and-scylladb). Package
 `caduceus/oracle` is one for Oracle Database,
-LogMiner change data capture included; see [Oracle](#oracle). Package
+LogMiner change data capture included; see [Oracle](#oracle). Package `caduceus/neo4j` is one
+for Neo4j and Memgraph; see [Neo4j and Memgraph](#neo4j-and-memgraph). Package
 `caduceus/cdc` is the change data capture interface they share.
 
 ```go
@@ -977,6 +978,50 @@ err = conn.QueryRow(ctx, "SELECT name FROM users WHERE id = :1", 42).Scan(&name)
 CI tests against Oracle 23ai Free. The protocol is the one 12.2 and later
 speak, so 19c and 21c should work as well.
 
+## Neo4j and Memgraph
+
+Package `caduceus/neo4j` is a driver for Neo4j, and for Memgraph and the other
+graph databases that speak Bolt, built the same way: Bolt and PackStream from
+the wire up, standard library only, in the same module.
+
+```go
+import "github.com/gsoultan/caduceus/neo4j"
+
+pool, err := neo4j.NewPool(ctx, "neo4j://neo4j:secret@db:7687")
+if err != nil {
+	return err
+}
+defer pool.Close()
+
+err = pool.ExecuteWrite(ctx, func(tx *neo4j.Tx) error {
+	r, err := tx.Run(ctx, "CREATE (:Person {name: $name})", map[string]any{"name": "Ada"})
+	if err != nil {
+		return err
+	}
+	_, err = r.Consume(ctx)
+	return err
+})
+
+r, err := pool.Run(ctx, "MATCH p = (:Person)-[:KNOWS]->() RETURN p", nil)
+for r.Next(ctx) {
+	var path neo4j.Path
+	err = r.Scan(&path)
+}
+err = r.Close(ctx)
+```
+
+| | |
+| :--- | :--- |
+| **Connect** | `bolt://`, `bolt+s://` (TLS) and `bolt+ssc://` (TLS, self-signed), and the same with `neo4j`, whose options are sent as the routing context; `/database`; `connect_timeout`, `fetch_size`, `user_agent` and the `pool_` options. Bolt 5.0 to 5.4 and 4.4 (with the UTC date-time patch), so Neo4j 4.4 and later and Memgraph. Basic, bearer and no authentication; LOGON on Bolt 5.1 and later. A connection goes to the one server its address names; the driver keeps no routing table |
+| **Query** | `Run` streams an auto-commit query's records `fetch_size` at a time (1,000 by default) as `Next` reaches each batch's end; a result closed early has the server discard the rest. `Single`, `Collect`, `Consume`, and a `Summary` with the counters, query type, database, timings, notifications and bookmark |
+| **Transactions** | `Begin`, `BeginTx` with a `TxConfig` (database, bookmarks, read only, timeout, metadata, impersonated user); BEGIN goes out with the first query, at no round trip of its own. A second query while the first's records are unread buffers them. `Commit` returns the bookmark. `BeginFunc` commits on nil and rolls back on an error or a panic |
+| **Pool** | `NewPool`, `Run`, `Begin`, and `ExecuteRead` / `ExecuteWrite`, which run a function in a transaction and run it again, with jittered backoff for up to 30 seconds, on a transient error or a broken connection. Each transaction starts after the pool's last bookmark, so it reads the one before it across a cluster |
+| **Types** | nodes, relationships (with both element ids on Bolt 5) and paths, their walk resolved into start and end; `Date`, `LocalTime`, `OffsetTime`, `LocalDateTime`, `time.Time` for a zoned date-time by offset or by IANA zone; `Duration` with months and days apart from seconds; `Point2D`, `Point3D`; lists and maps; any Go slice or string-keyed map as a parameter. `Record.Scan` and `Get[T]` convert to the Go type asked for, refusing what does not fit, such as 300 into an `int8` |
+| **Errors** | `*neo4j.Error` with the Neo4j status code, its classification and `Retryable`; a FAILURE resets the connection at once and it stays usable. A broken connection is a `*ConnError` and is closed |
+| **Cancellation** | a context that ends mid-exchange closes the connection, as Bolt has no cancel request the driver can count on; the call returns the context's error |
+
+CI tests against Neo4j 5, Neo4j 4.4 and Memgraph.
+
 ## Packages
 
 | Package | Contents |
@@ -999,6 +1044,7 @@ speak, so 19c and 21c should work as well.
 | `caduceus/cockroach` | CockroachDB: `Connect`, `NewPool` and `OpenDB` without the 3.2 handshake, transaction retries (`ExecuteTx`, `ExecuteSQLTx`, `Retrier`), reads `AS OF SYSTEM TIME` (`ReadAsOf`), changefeeds as a `cdc.Source` (`ChangefeedSource`) |
 | `caduceus/oracle` | Oracle Database: `Conn`, `Rows`, `Row`, `Tx`, `Config` and `ParseConfig`, `Number`, `Out`, `LogMinerSource`, TNS, TTC and the O5LOGON login |
 | `caduceus/oracle/stdlib` | the `database/sql` driver for Oracle, registered as `caduceus-oracle` |
+| `caduceus/neo4j` | Neo4j and Memgraph: `Conn`, `Pool`, `Result`, `Record`, `Tx`, `Config` and `ParseConfig`, `Node`, `Relationship`, `Path` and the temporal and spatial types, Bolt 4.4 and 5.0 to 5.4, PackStream |
 | `caduceus/cdc` | the change data capture interface every database's source implements: `Source`, `Change`, `Position`, `Acker` |
 | `caduceus/gss` | Kerberos login, `wire.Config.NewGSS = gss.New`, and GSSAPI encryption with `gssencmode`; a module of its own, on gokrb5, so that only a program that asks for Kerberos downloads it |
 
@@ -1014,6 +1060,7 @@ MONGO_URL='mongodb://root:…@127.0.0.1:27017/' go test -race ./mongo/...  # Mon
 CASSANDRA_URL='cassandra://cassandra:…@127.0.0.1:9042' CASSANDRA_CDC_DIR=/var/lib/cassandra/cdc_raw go test -race ./cassandra/...  # Cassandra or ScyllaDB
 COCKROACH_URL='postgres://root@127.0.0.1:26257/defaultdb?sslmode=disable' go test -race ./cockroach/...  # CockroachDB
 ORACLE_URL='oracle://app:…@127.0.0.1:1521/FREEPDB1' ORACLE_LOGMINER_URL='oracle://system:…@127.0.0.1:1521/FREEPDB1' go test -race ./oracle/...  # Oracle
+NEO4J_URL='neo4j://neo4j:…@127.0.0.1:7687' go test -race ./neo4j/...  # Neo4j or Memgraph
 ```
 
 Two more variables add tests that need more than one server. `POOLER_URL`
