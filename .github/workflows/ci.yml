@@ -69,6 +69,7 @@ jobs:
         target:
           - ./codec FuzzScan
           - ./codec FuzzParseDecimalFast
+          - ./codec FuzzVector
           - ./replication FuzzDecode
           - ./replication FuzzParseMessage
           - ./replication FuzzDecodeEvent
@@ -97,6 +98,8 @@ jobs:
           - ./oracle FuzzReadReply
           - ./redis FuzzReply
           - ./redis FuzzParseConfig
+          - ./neo4j FuzzUnpack
+          - ./neo4j FuzzParseConfig
     steps:
       - uses: actions/checkout@v5
       - uses: actions/setup-go@v6
@@ -145,6 +148,26 @@ jobs:
       # to seconds; the numbers in the README come from 3-second runs.
       - name: Benchmarks against pgx, database/sql and lib/pq
         run: cd benchmarks && go test -run='^$' -bench=. -benchtime=100x ./...
+
+  live-pgvector:
+    name: Against pgvector
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: pgvector/pgvector:pg17
+        env:
+          POSTGRES_PASSWORD: postgres
+        ports: ['5432:5432']
+        options: >-
+          --health-cmd pg_isready --health-interval 2s --health-timeout 5s --health-retries 20
+    env:
+      DATABASE_URL: postgres://postgres:postgres@127.0.0.1:5432/postgres?sslmode=disable
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-go@v6
+        with:
+          go-version: ${{ env.GO_VERSION }}
+      - run: go test -race -count=1 -run 'Pgvector|Vector' . ./codec
 
   live-mysql:
     name: Against ${{ matrix.image }}
@@ -391,3 +414,36 @@ jobs:
           esac
           for i in $(seq 1 30); do docker exec redis redis-cli -a caduceus-pass --no-auth-warning ping 2>/dev/null | grep -q PONG && break; sleep 1; done
       - run: go test -race -count=1 ./redis/...
+
+  live-neo4j:
+    name: Against ${{ matrix.name }}
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: Neo4j 5
+            image: neo4j:5
+            url: neo4j://neo4j:caduceus-secret@127.0.0.1:7687
+          - name: Neo4j 4.4
+            image: neo4j:4.4
+            url: bolt://neo4j:caduceus-secret@127.0.0.1:7687
+          - name: Memgraph
+            image: memgraph/memgraph:latest
+            url: bolt://127.0.0.1:7687
+    env:
+      NEO4J_URL: ${{ matrix.url }}
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-go@v6
+        with:
+          go-version: ${{ env.GO_VERSION }}
+      - name: Start the server
+        run: |
+          docker run -d --name graph -p 7687:7687 -e NEO4J_AUTH=neo4j/caduceus-secret ${{ matrix.image }}
+          for i in $(seq 1 120); do (echo > /dev/tcp/127.0.0.1/7687) 2>/dev/null && break; sleep 1; done
+          # Neo4j says Started once it takes logins; Memgraph takes them once the port is open.
+          if [[ "${{ matrix.image }}" == neo4j* ]]; then
+            for i in $(seq 1 120); do docker logs graph 2>&1 | grep -q 'Started\.' && break; sleep 1; done
+          fi
+      - run: go test -race -count=1 ./neo4j/...

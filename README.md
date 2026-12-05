@@ -12,7 +12,8 @@ Package `caduceus/mongo` is one for MongoDB, change streams included; see
 and ScyllaDB; see [Cassandra and ScyllaDB](#cassandra-and-scylladb). Package
 `caduceus/oracle` is one for Oracle Database,
 LogMiner change data capture included; see [Oracle](#oracle). Package `caduceus/redis` is a client for
-Redis and Redis Stack vector search; see [Redis](#redis). Package
+Redis and Redis Stack vector search; see [Redis](#redis). Package `caduceus/neo4j` is one
+for Neo4j and Memgraph; see [Neo4j and Memgraph](#neo4j-and-memgraph). Package
 `caduceus/cdc` is the change data capture interface they share.
 
 ```go
@@ -48,11 +49,36 @@ err = conn.QueryRow(ctx, "SELECT name FROM users WHERE id = $1", 42).Scan(&name)
 | **Pool** | `NewPool` / `NewPoolConfig`: a pool safe for concurrent use whose `Exec`, `Query`, `QueryRow`, `SendBatch`, `CopyFrom` and `Begin` hand back caduceus's own `*Rows`, `*Row`, `*Tx` and `*BatchResults`, so `CollectRows` and `BeginFunc` take a `*Pool` as they take a `*Conn`. `MaxConns`, `MinConns`, `MaxConnLifetime`, `MaxConnIdleTime`, `HealthCheckPeriod`, `AfterConnect` and `ResetQuery`, named as nextar names them; `pool_max_conns` and pgxpool's other URL settings are read. `Acquire` lends one connection until `Release`; `Stat` reports what pgxpool's did |
 | **Prepared statements** | `Prepare` and `Tx.Prepare` return a `StatementDescription` (parameter OIDs, result fields); every way of running a statement runs a prepared one given its name, with no Parse; `Deallocate`, `DeallocateAll`. Kept apart from the statement cache, which never evicts them, and on the server whatever the options |
 | **Statement cache** | LRU of server-side prepared statements, 64 by default. Off, for a pooler in transaction mode, nothing is kept on the server and a statement the connection has run before is still one round trip |
-| **Types** | integers, floats, numeric (into `*big.Rat`, `*big.Float`, a float or a string, and from `*big.Rat` as its exact decimal), bool, text, bytea, uuid, date/time/timestamp/timestamptz/interval (the server's whole range, 4714 BC to 294276 AD; a `time.Time` outside it, or past 5874897 AD for a date, is refused with `codec.ErrOverflow` before it is sent, never wrapped around to another time), json/jsonb, enums and domains as their text; `inet`/`cidr` into `netip.Addr`, `netip.Prefix`, `net.IP` or `net.IPNet`, `macaddr` into `net.HardwareAddr`; arrays of every type, as slices, nested for more dimensions; `codec.Range[T]` and `codec.Multirange[T]` for the range types and your own; `codec.Hstore`; `codec.Bits` for bit and varbit; `codec.Point`, `Box`, `Lseg`, `Line`, `Circle`, `Path`, `Polygon`; `codec.CompositeFields` for a record or a composite type's row, in and out; `codec.Scanner` and `codec.Valuer` for your own types, and `codec.BinaryParam` for one that writes its own binary form; a pointer destination receives NULL. `TestLiveEveryTypeRoundTrips` holds every built-in type a value can be written in (75 of the 82; the rest are the planner's internal types), at its edges and in an array, to what the server itself prints: read into a string a value is the type's own output (a `real` its own shortest digits, a `time` of `24:00:00` as such), and read with `Values` and written back it is the same value. `Values` gives a json or jsonb number as a `json.Number`, its digits exactly as stored, never rounded through a `float64` |
+| **Types** | integers, floats, numeric (into `*big.Rat`, `*big.Float`, a float or a string, and from `*big.Rat` as its exact decimal), bool, text, bytea, uuid, date/time/timestamp/timestamptz/interval (the server's whole range, 4714 BC to 294276 AD; a `time.Time` outside it, or past 5874897 AD for a date, is refused with `codec.ErrOverflow` before it is sent, never wrapped around to another time), json/jsonb, enums and domains as their text; `inet`/`cidr` into `netip.Addr`, `netip.Prefix`, `net.IP` or `net.IPNet`, `macaddr` into `net.HardwareAddr`; arrays of every type, as slices, nested for more dimensions; `codec.Range[T]` and `codec.Multirange[T]` for the range types and your own; `codec.Hstore`; pgvector's `vector`, `halfvec` and `sparsevec` as `codec.Vector`, `codec.HalfVector` and `codec.SparseVector` (see [pgvector](#pgvector)); `codec.Bits` for bit and varbit; `codec.Point`, `Box`, `Lseg`, `Line`, `Circle`, `Path`, `Polygon`; `codec.CompositeFields` for a record or a composite type's row, in and out; `codec.Scanner` and `codec.Valuer` for your own types, and `codec.BinaryParam` for one that writes its own binary form; a pointer destination receives NULL. `TestLiveEveryTypeRoundTrips` holds every built-in type a value can be written in (75 of the 82; the rest are the planner's internal types), at its edges and in an array, to what the server itself prints: read into a string a value is the type's own output (a `real` its own shortest digits, a `time` of `24:00:00` as such), and read with `Values` and written back it is the same value. `Values` gives a json or jsonb number as a `json.Number`, its digits exactly as stored, never rounded through a `float64` |
 | **Errors** | `*wire.Error` with the SQLSTATE and every field the server sends; classify by `SQLState()`, never by message text. `wire.SafeToRetry(err)` holds for what never reached the server: nothing of it was written, as for a busy or closed connection, a context already over, or arguments that do not fit, so running it again cannot run it twice. `wire.Timeout(err)` holds for a deadline, the context's or the socket's. A failed connect is a `*wire.ConnectError` naming host, port, user and database, never the password; a connection string that does not parse is `ErrInvalidConnString`, which never quotes it |
 | **database/sql** | package `stdlib` registers the driver `caduceus`: `sql.Open("caduceus", dsn)`, or `stdlib.OpenDB(config, options)` from a `wire.Config`. Arguments are bound as caduceus binds them, so a slice is an array and a `driver.Valuer` is called, nil pointer as NULL; `$1` placeholders, or a `caduceus.NamedArgs` as the only argument for `@name`, and `sql.Named` refused. Columns come back as `int64`, `float64`, `bool`, `[]byte`, `time.Time`, and otherwise PostgreSQL's text as a `string` (numeric, uuid, interval, json, arrays). `BeginTx` maps the isolation levels PostgreSQL has and refuses the rest; `DB.Prepare` prepares on the server and `Stmt.Close` deallocates there. A connection the server ended while idle is found by `CheckConn` before it is handed out, so the caller gets a fresh one rather than the error. `sql.Conn.Raw` gives the `*caduceus.Conn` underneath, for COPY and batches |
 | **Logical replication** | package `replication`: `ParseMessage` for every pgoutput message of protocol 1 to 4 (streamed, two-phase, origin, logical messages), XLogData, keepalives, `SendStandbyStatusUpdate`, LSNs, and the walsender commands `IdentifySystem`, `CreateReplicationSlot`, `DropReplicationSlot`, `ReadReplicationSlot`, `TimelineHistoryFile` and `StartReplication`, with `PgoutputOptions` for the plugin arguments. A `Decoder` turns the messages into row changes: `Decode` as maps of strings, refusing streamed and two-phase transactions with `ErrUnsupportedMessage` rather than misreading them, and `DecodeEvent` as positional columns aliasing the record, allocating nothing, following streamed transactions (protocol 2 to 4) chunk by chunk with their subtransaction aborts, and naming each column's type in `Relation.Types` for binary values; and `Decoder.CommitEnd` is the one position safe to confirm once a transaction's changes are handled: a change's own record position is not, because pgoutput sends transactions in commit order. Slot names are checked against `ValidSlotName`, literals go through the replication grammar's `QuoteLiteral`. `BaseBackup` takes a physical base backup with `BASE_BACKUP` (PostgreSQL 15 and later), on a `replication=true` connection: every option (label, fast checkpoint, WAL, rate limit, tablespace map, checksums, manifest, server-side gzip, lz4 or zstd, target `client`, `server` or `blackhole`, progress), each archive and the manifest written to an `io.WriteCloser` the caller opens for it, and the start and end positions and tablespaces returned. A writer that fails cancels the backup on the server instead of reading it through, and leaves the connection usable. |
 | **CDC** | `replication.NewSource` reads a logical replication slot through pgoutput as a `cdc.Source` and `cdc.Acker`: inserts, updates, deletes and truncates with values decoded to Go types, the key from the replica identity, and the commit LSN as the `Position` of each transaction's last change. `Ack` confirms a position in the standby status updates the source sends on its own, so the server can recycle WAL; `SourceOptions` creates the slot (temporary if asked) and resumes from a position. |
+
+### pgvector
+
+The pgvector extension's types are read and written as their text, whatever
+OID the extension got in a given database. NaN, an infinity and an empty
+vector are refused before anything is sent, as the server would refuse them.
+Scanning into a vector with room reuses it, so a loop over rows allocates
+nothing for it.
+
+```go
+_, err := conn.Exec(ctx, "INSERT INTO items (id, embedding) VALUES ($1, $2)", 1, codec.Vector{0.1, 0.2, 0.3})
+
+rows, err := conn.Query(ctx, "SELECT id FROM items ORDER BY embedding <=> $1 LIMIT 5", query)
+ids, err := caduceus.CollectRows(rows, caduceus.RowTo[int])
+
+var v codec.Vector
+err = conn.QueryRow(ctx, "SELECT embedding FROM items WHERE id = $1", 1).Scan(&v)
+
+// sparsevec: zero-based indices here, one-based in pgvector's text.
+sparse := codec.NewSparseVector([]float32{0, 1.5, 0, 0, -2}) // {2:1.5,5:-2}/5
+```
+
+`<->` (L2), `<#>` (negative inner product), `<=>` (cosine) and `<+>` (L1)
+take any of them, and `CopyFrom` streams them. `codec.HalfVector` holds
+half-precision values as `float32`; the server rounds what it is sent.
 
 ### Transactions
 
@@ -850,21 +876,73 @@ CI tests against Cassandra 4.1 and 5.0 and ScyllaDB 6.2.
 
 ## CockroachDB
 
-CockroachDB speaks PostgreSQL's protocol, so `caduceus` itself is its driver.
-Package `caduceus/cockroach` adds its change data capture:
-`NewChangefeedSource` runs a sinkless changefeed (`EXPERIMENTAL CHANGEFEED
-FOR`) on a connection of its own and reads it as a `cdc.Source`. It asks for
-before images, commit timestamps and resolved timestamps, holds changes
-until a resolved timestamp covers them, and hands them on in commit order:
-inserts, updates with `Before` and `After`, deletes with `Before`, the key
-from the primary key, and the changes of one transaction under one `TxID`.
-Each resolved timestamp is the `Position` of the last change it covers, so a
-source resumed from it reads each change once. Values keep their JSON
-form, with numbers as `json.Number` so that a `DECIMAL` or an `INT8` keeps
-its digits. `InitialScan` emits the tables' rows first; `Cursor` starts at a
-past time. A broken feed is started again from the last resolved timestamp.
-Rangefeeds must be on (`kv.rangefeed.enabled`). CI tests against
-CockroachDB 24.3 and 25.2.
+CockroachDB speaks PostgreSQL's protocol, so `caduceus` itself is its driver:
+queries, every CockroachDB type that PostgreSQL has (and `ENUM`s, `INET`,
+arrays, `JSONB`, `INTERVAL`), `COPY FROM`, batches, pipelines, prepared
+statements, savepoints, the pool and `database/sql` are tested live against
+it. Package `caduceus/cockroach` adds what CockroachDB has of its own.
+
+```go
+import "github.com/gsoultan/caduceus/cockroach"
+
+pool, err := cockroach.NewPool(ctx, "postgres://app@crdb:26257/bank?sslmode=verify-full")
+if err != nil {
+	return err
+}
+defer pool.Close()
+
+// Run again, inside the same transaction, on every retryable error.
+err = cockroach.ExecuteTx(ctx, pool, caduceus.TxOptions{}, func(tx *caduceus.Tx) error {
+	var balance int64
+	if err := tx.QueryRow(ctx, "SELECT balance FROM accounts WHERE id = $1", from).Scan(&balance); err != nil {
+		return err
+	}
+	if balance < amount {
+		return errInsufficientFunds // returned as it is, once
+	}
+	_, err := tx.Exec(ctx, "UPDATE accounts SET balance = balance + $1 WHERE id = $2", -amount, from)
+	return err
+})
+```
+
+- **Connections.** `Connect`, `NewPool`, `ParseConfig`, `ParsePoolConfig`
+  and `OpenDB` (on this module's `database/sql` driver) ask for protocol 3.0
+  at once. CockroachDB does not speak 3.2, which a connection asks for first
+  by default, so a plain `caduceus.Connect` works but dials every connection
+  twice. Several hosts, `load_balance_hosts=random`, `sslmode=verify-full`
+  and `options=--cluster=name` all work as in `caduceus`.
+- **Transaction retries.** `ExecuteTx` (on a `Conn` or a `Pool`) and
+  `ExecuteSQLTx` (on any `*sql.DB`) run the function inside the savepoint
+  `cockroach_restart`, roll back to it and run the function again on SQLSTATE
+  40001, and commit with `RELEASE SAVEPOINT`. A retry keeps the priority the
+  transaction gained, and after the first one each waits a little, with
+  jitter, so transactions that keep meeting spread out. A `Retrier` sets
+  `MaxRetries` (50 by default); past it the last error comes back in a
+  `*RetryLimitError`. A commit whose outcome is unknown, SQLSTATE 40003 or a
+  connection lost while it waits, is an `*AmbiguousCommitError`.
+  `IsRetryable` tells a retryable error.
+- **Reads of the past.** `ReadAsOf` and `ReadSQLAsOf` run a read-only
+  transaction `AS OF SYSTEM TIME` `At(t)`, `Ago(d)` or `FollowerRead()`, the
+  last served by the nearest replica. `MaxStaleness(d).Clause()` is a bounded
+  staleness read for one statement.
+- **Change data capture.** `NewChangefeedSource` runs a sinkless changefeed
+  (`CREATE CHANGEFEED FOR` with no `INTO`) on a connection of its own and
+  reads it as a `cdc.Source`. It asks for before images, commit timestamps
+  and resolved timestamps, holds changes until a resolved timestamp covers
+  them, and hands them on in commit order: inserts, updates with `Before` and
+  `After`, deletes with `Before`, the key from the primary key, and the
+  changes of one transaction under one `TxID`. Each resolved timestamp is the
+  `Position` of the last change it covers, so a source resumed from it reads
+  each change once. Tables of several column families are watched too, their
+  families put back together into one change per row. Values keep their JSON
+  form, with numbers as `json.Number` so that a `DECIMAL` or an `INT8` keeps
+  its digits. `InitialScan` emits the tables' rows first; `Cursor` starts at a
+  past time. A broken feed is started again from the last resolved
+  timestamp. Rangefeeds must be on (`kv.rangefeed.enabled`).
+
+What CockroachDB does not have, `caduceus` cannot give it: `LISTEN`/`NOTIFY`,
+large objects, range types, geometric types, `COPY TO` in binary, and
+`DEFERRABLE` transactions. CI tests against CockroachDB 24.3 and 25.2.
 
 ## Oracle
 
@@ -940,6 +1018,50 @@ hits, err := client.KNN(ctx, redis.KNN{
 CI tests against Redis Stack 7.4, Redis 7.4 and Redis 5, which speaks only
 RESP2.
 
+## Neo4j and Memgraph
+
+Package `caduceus/neo4j` is a driver for Neo4j, and for Memgraph and the other
+graph databases that speak Bolt, built the same way: Bolt and PackStream from
+the wire up, standard library only, in the same module.
+
+```go
+import "github.com/gsoultan/caduceus/neo4j"
+
+pool, err := neo4j.NewPool(ctx, "neo4j://neo4j:secret@db:7687")
+if err != nil {
+	return err
+}
+defer pool.Close()
+
+err = pool.ExecuteWrite(ctx, func(tx *neo4j.Tx) error {
+	r, err := tx.Run(ctx, "CREATE (:Person {name: $name})", map[string]any{"name": "Ada"})
+	if err != nil {
+		return err
+	}
+	_, err = r.Consume(ctx)
+	return err
+})
+
+r, err := pool.Run(ctx, "MATCH p = (:Person)-[:KNOWS]->() RETURN p", nil)
+for r.Next(ctx) {
+	var path neo4j.Path
+	err = r.Scan(&path)
+}
+err = r.Close(ctx)
+```
+
+| | |
+| :--- | :--- |
+| **Connect** | `bolt://`, `bolt+s://` (TLS) and `bolt+ssc://` (TLS, self-signed), and the same with `neo4j`, whose options are sent as the routing context; `/database`; `connect_timeout`, `fetch_size`, `user_agent` and the `pool_` options. Bolt 5.0 to 5.4 and 4.4 (with the UTC date-time patch), so Neo4j 4.4 and later and Memgraph. Basic, bearer and no authentication; LOGON on Bolt 5.1 and later. A connection goes to the one server its address names; the driver keeps no routing table |
+| **Query** | `Run` streams an auto-commit query's records `fetch_size` at a time (1,000 by default) as `Next` reaches each batch's end; a result closed early has the server discard the rest. `Single`, `Collect`, `Consume`, and a `Summary` with the counters, query type, database, timings, notifications and bookmark |
+| **Transactions** | `Begin`, `BeginTx` with a `TxConfig` (database, bookmarks, read only, timeout, metadata, impersonated user); BEGIN goes out with the first query, at no round trip of its own. A second query while the first's records are unread buffers them. `Commit` returns the bookmark. `BeginFunc` commits on nil and rolls back on an error or a panic |
+| **Pool** | `NewPool`, `Run`, `Begin`, and `ExecuteRead` / `ExecuteWrite`, which run a function in a transaction and run it again, with jittered backoff for up to 30 seconds, on a transient error or a broken connection. Each transaction starts after the pool's last bookmark, so it reads the one before it across a cluster |
+| **Types** | nodes, relationships (with both element ids on Bolt 5) and paths, their walk resolved into start and end; `Date`, `LocalTime`, `OffsetTime`, `LocalDateTime`, `time.Time` for a zoned date-time by offset or by IANA zone; `Duration` with months and days apart from seconds; `Point2D`, `Point3D`; lists and maps; any Go slice or string-keyed map as a parameter. `Record.Scan` and `Get[T]` convert to the Go type asked for, refusing what does not fit, such as 300 into an `int8` |
+| **Errors** | `*neo4j.Error` with the Neo4j status code, its classification and `Retryable`; a FAILURE resets the connection at once and it stays usable. A broken connection is a `*ConnError` and is closed |
+| **Cancellation** | a context that ends mid-exchange closes the connection, as Bolt has no cancel request the driver can count on; the call returns the context's error |
+
+CI tests against Neo4j 5, Neo4j 4.4 and Memgraph.
+
 ## Packages
 
 | Package | Contents |
@@ -959,10 +1081,11 @@ RESP2.
 | `caduceus/mongo` | MongoDB: `Client`, `Database`, `Collection`, `Cursor`, `Session`, `ChangeStream`, `Config` and `ParseConfig`, `CommandTracer`, OP_MSG, its logins, topology and server selection |
 | `caduceus/mongo/bson` | BSON: `Marshal`, `Unmarshal`, `D`, `M`, `A`, `Raw`, `ObjectID`, `Decimal128` and the other BSON types, Extended JSON |
 | `caduceus/cassandra` | Apache Cassandra and ScyllaDB: `Session`, `Iter`, `Row`, `Batch`, `Config` and `ParseConfig`, `UUID`, `Decimal`, `Duration`, `CommitLogSource`, `ScyllaCDCSource`, the native protocol, version 4 |
-| `caduceus/cockroach` | CockroachDB changefeeds as a `cdc.Source`: `ChangefeedSource`, `ChangefeedOptions` |
+| `caduceus/cockroach` | CockroachDB: `Connect`, `NewPool` and `OpenDB` without the 3.2 handshake, transaction retries (`ExecuteTx`, `ExecuteSQLTx`, `Retrier`), reads `AS OF SYSTEM TIME` (`ReadAsOf`), changefeeds as a `cdc.Source` (`ChangefeedSource`) |
 | `caduceus/oracle` | Oracle Database: `Conn`, `Rows`, `Row`, `Tx`, `Config` and `ParseConfig`, `Number`, `Out`, `LogMinerSource`, TNS, TTC and the O5LOGON login |
 | `caduceus/oracle/stdlib` | the `database/sql` driver for Oracle, registered as `caduceus-oracle` |
 | `caduceus/redis` | Redis and Redis Stack: `Client`, `Conn`, `Config` and `ParseConfig`, `Do`, `Pipeline`, RESP3 replies, `IndexDef`, `KNN`, `Search`, `Error` |
+| `caduceus/neo4j` | Neo4j and Memgraph: `Conn`, `Pool`, `Result`, `Record`, `Tx`, `Config` and `ParseConfig`, `Node`, `Relationship`, `Path` and the temporal and spatial types, Bolt 4.4 and 5.0 to 5.4, PackStream |
 | `caduceus/cdc` | the change data capture interface every database's source implements: `Source`, `Change`, `Position`, `Acker` |
 | `caduceus/gss` | Kerberos login, `wire.Config.NewGSS = gss.New`, and GSSAPI encryption with `gssencmode`; a module of its own, on gokrb5, so that only a program that asks for Kerberos downloads it |
 
@@ -979,6 +1102,7 @@ CASSANDRA_URL='cassandra://cassandra:…@127.0.0.1:9042' CASSANDRA_CDC_DIR=/var/
 COCKROACH_URL='postgres://root@127.0.0.1:26257/defaultdb?sslmode=disable' go test -race ./cockroach/...  # CockroachDB
 ORACLE_URL='oracle://app:…@127.0.0.1:1521/FREEPDB1' ORACLE_LOGMINER_URL='oracle://system:…@127.0.0.1:1521/FREEPDB1' go test -race ./oracle/...  # Oracle
 REDIS_URL='redis://:pass@127.0.0.1:6379' go test -race ./redis/...  # Redis
+NEO4J_URL='neo4j://neo4j:…@127.0.0.1:7687' go test -race ./neo4j/...  # Neo4j or Memgraph
 ```
 
 Two more variables add tests that need more than one server. `POOLER_URL`

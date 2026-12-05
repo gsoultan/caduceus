@@ -88,6 +88,59 @@ func TestMessages(t *testing.T) {
 	}
 }
 
+func TestFamilies(t *testing.T) {
+	src := &ChangefeedSource{keys: map[string][]string{"db.public.f": {"id"}}, primary: map[string]string{"db.public.f": "f0"}}
+	msg := func(table, value string) {
+		t.Helper()
+		var tb []byte
+		if table != "" {
+			tb = []byte(table)
+		}
+		if err := src.message(tb, []byte("[1]"), []byte(value)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	msg("db.public.f.f0", `{"after": {"id": 1, "a": "x"}, "before": null, "updated": "10.0000000000"}`)
+	msg("db.public.f.f1", `{"after": {"b": "y"}, "before": null, "updated": "10.0000000000"}`)
+	msg("db.public.f.f1", `{"after": {"b": "z"}, "before": {"b": "y"}, "updated": "20.0000000000"}`)
+	msg("db.public.f.f1", `{"after": null, "before": {"b": "z"}, "updated": "30.0000000000"}`)
+	msg("db.public.f.f1", `{"after": {"b": "w"}, "before": null, "updated": "40.0000000000"}`)
+	msg("db.public.f.f0", `{"after": null, "before": {"id": 1, "a": "x"}, "updated": "50.0000000000"}`)
+	msg("db.public.f.f1", `{"after": null, "before": {"b": "w"}, "updated": "50.0000000000"}`)
+	msg("", `{"resolved": "50.0000000000"}`)
+	want := []struct {
+		op            cdc.Op
+		before, after map[string]any
+	}{
+		{cdc.Insert, nil, map[string]any{"id": json.Number("1"), "a": "x", "b": "y"}},
+		{cdc.Update, map[string]any{"b": "y"}, map[string]any{"b": "z"}},
+		{cdc.Update, map[string]any{"b": "z"}, map[string]any{"b": nil}},
+		{cdc.Update, map[string]any{"b": nil}, map[string]any{"b": "w"}},
+		{cdc.Delete, map[string]any{"id": json.Number("1"), "a": "x", "b": "w"}, nil},
+	}
+	if len(src.pending) != len(want) {
+		t.Fatalf("%d changes, want %d", len(src.pending), len(want))
+	}
+	for i, w := range want {
+		c := src.pending[i]
+		if c.Op != w.op || !reflect.DeepEqual(c.Before, w.before) || !reflect.DeepEqual(c.After, w.after) || c.Table.Table != "f" {
+			t.Errorf("%d: %+v, want %+v", i, c, w)
+		}
+	}
+}
+
+func TestFirstFamily(t *testing.T) {
+	for create, want := range map[string]string{
+		"CREATE TABLE t (\n\tid INT8 NOT NULL,\n\tCONSTRAINT t_pkey PRIMARY KEY (id ASC)\n)":   "",
+		"CREATE TABLE t (\n\tid INT8,\n\tFAMILY f0 (id, a),\n\tFAMILY f1 (b)\n)":               "f0",
+		"CREATE TABLE t (\n\tid INT8,\n\tFAMILY \"Odd \"\"one\"\"\" (id),\n\tFAMILY f1 (b)\n)": `Odd "one"`,
+	} {
+		if got := firstFamily(create); got != want {
+			t.Errorf("firstFamily(%q) = %q, want %q", create, got, want)
+		}
+	}
+}
+
 func FuzzMessage(f *testing.F) {
 	f.Add([]byte("db.public.t"), []byte(`[1]`), []byte(`{"after": {"id": 1}, "updated": "1.0"}`))
 	f.Add([]byte(nil), []byte(nil), []byte(`{"resolved": "2.0"}`))

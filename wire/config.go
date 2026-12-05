@@ -74,8 +74,12 @@ type Config struct {
 	// RequireAuth is libpq's require_auth: the authentication methods the
 	// server may ask for, comma-separated, from password, md5,
 	// scram-sha-256, gss, sspi and none (asking for nothing), or, each
-	// prefixed with !, those it may not. Empty allows any. A method not
-	// allowed fails with ErrRequireAuth before the password is sent.
+	// prefixed with !, those it may not. Empty allows any, except that a
+	// request for the password in the clear is refused, with
+	// ErrCleartextPassword, over a connection that is not private: TLS
+	// with the server's certificate verified (verify-ca or verify-full),
+	// GSSAPI encryption, a Unix socket or loopback. A method not allowed
+	// fails with ErrRequireAuth before the password is sent.
 	RequireAuth string
 
 	// ChannelBinding is libpq's channel_binding: disable, prefer (the
