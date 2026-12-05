@@ -53,6 +53,12 @@ type Config struct {
 	// DisableTokenAware sends requests round-robin instead of to a replica
 	// of the partition.
 	DisableTokenAware bool
+	// DisableShardAware keeps one pool per ScyllaDB node, of ConnsPerHost
+	// connections, instead of a connection to each of its shards, each
+	// request on the shard that owns its partition.
+	DisableShardAware bool
+	// Compression is "lz4" to compress frames both ways, or "" for none.
+	Compression string
 	// Tracer, if set, is told of every request.
 	Tracer Tracer
 }
@@ -101,8 +107,9 @@ func (c *Config) address(host string) string {
 // The schemes cassandra, scylla, scylladb and cql are the same. Its options
 // are consistency, serial_consistency, page_size, local_dc,
 // conns_per_host, max_requests_per_conn, connect_timeout (a Go duration or
-// seconds), discovery (false keeps to the hosts given), token_aware, tls
-// (true, or skip-verify) and tls_server_name.
+// seconds), discovery (false keeps to the hosts given), token_aware,
+// shard_aware, compression (lz4 or none), tls (true, or skip-verify) and
+// tls_server_name.
 func ParseConfig(connString string) (*Config, error) {
 	scheme, rest, ok := strings.Cut(connString, "://")
 	if !ok {
@@ -189,6 +196,21 @@ func ParseConfig(connString string) (*Config, error) {
 				return nil, fmt.Errorf("cassandra: invalid token_aware %q", v)
 			}
 			c.DisableTokenAware = !b
+		case "shard_aware":
+			b, err := strconv.ParseBool(v)
+			if err != nil {
+				return nil, fmt.Errorf("cassandra: invalid shard_aware %q", v)
+			}
+			c.DisableShardAware = !b
+		case "compression", "compressor":
+			switch strings.ToLower(v) {
+			case "lz4":
+				c.Compression = "lz4"
+			case "", "none", "false":
+				c.Compression = ""
+			default:
+				return nil, fmt.Errorf("cassandra: unsupported compression %q; the driver speaks lz4", v)
+			}
 		case "tls", "ssl":
 			tlsMode = strings.ToLower(v)
 		case "tls_server_name":

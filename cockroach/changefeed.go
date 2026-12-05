@@ -159,8 +159,17 @@ func (src *ChangefeedSource) start(ctx context.Context) error {
 	case src.opts.InitialScan:
 		with = append(with, "initial_scan = 'yes'")
 	default:
-		// A feed with no cursor scans the tables first unless told not to.
-		with = append(with, "initial_scan = 'no'")
+		// Start the feed at a time read before this returns, so that every
+		// change committed after NewChangefeedSource returns is in it. With
+		// no cursor the feed would start when the server got to the CREATE
+		// CHANGEFEED, which can be after a change the caller made just after
+		// the source was returned; a feed with a cursor scans nothing first.
+		var now string
+		if err := conn.QueryRow(ctx, "SELECT cluster_logical_timestamp()::STRING").Scan(&now); err != nil {
+			conn.Close(context.Background())
+			return err
+		}
+		with = append(with, "cursor = '"+now+"'")
 	}
 	with = append(with, src.opts.Options...)
 	targets := make([]string, len(src.opts.Tables))

@@ -98,6 +98,7 @@ jobs:
           - ./cassandra FuzzDecode
           - ./cassandra FuzzDecodeMutation
           - ./cassandra FuzzReadSections
+          - ./cassandra FuzzPayloads
           - ./cockroach FuzzMessage
           - ./oracle FuzzParseConfig
           - ./oracle FuzzParseRedo
@@ -364,6 +365,10 @@ jobs:
           for i in $(seq 1 100); do docker exec cass cqlsh -u cassandra -p cassandra -e 'describe keyspaces' >/dev/null 2>&1 && break; sleep 3; done
           sudo chmod -R a+rwX /tmp/cassandra/cdc_raw
       - run: go test -race -count=1 ./cassandra/...
+      - name: Again, compressed
+        env:
+          CASSANDRA_URL: cassandra://cassandra:cassandra@127.0.0.1:9042?compression=lz4
+        run: go test -race -count=1 ./cassandra/...
 
   live-scylla:
     name: Against ScyllaDB ${{ matrix.version }}
@@ -381,9 +386,13 @@ jobs:
           go-version: ${{ env.GO_VERSION }}
       - name: Start ScyllaDB
         run: |
-          docker run -d --name scylla -p 9042:9042 scylladb/scylla:${{ matrix.version }} --smp 1 --memory 750M --overprovisioned 1 --developer-mode 1
+          docker run -d --name scylla -p 9042:9042 -p 19042:19042 scylladb/scylla:${{ matrix.version }} --smp 2 --memory 1500M --overprovisioned 1 --developer-mode 1
           for i in $(seq 1 100); do docker exec scylla cqlsh -e 'describe keyspaces' >/dev/null 2>&1 && break; sleep 3; done
       - run: go test -race -count=1 ./cassandra/...
+      - name: Again, compressed
+        env:
+          CASSANDRA_URL: scylla://127.0.0.1:9042?discovery=false&compression=lz4
+        run: go test -race -count=1 ./cassandra/...
 
   live-mongo:
     name: Against MongoDB ${{ matrix.version }}

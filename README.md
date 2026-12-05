@@ -868,12 +868,13 @@ err = s.QueryRow(ctx, "SELECT name FROM users WHERE id = ?", id).Scan(&name)
 
 | | |
 | :--- | :--- |
-| **Cluster** | the nodes found in `system.peers` and followed through the topology and status events the server pushes; up to 32,768 requests multiplexed over each connection; `local_dc` for a data center aware choice of node; token-aware routing, the partition key a statement binds hashed with Murmur3 to reach a replica; reads, and writes marked idempotent, fall over to the next node |
-| **Query** | `Exec`, `Query`, `QueryRow`, `ExecBatch` (logged, unlogged, counter); a statement with arguments is prepared once per connection and executed by its id, prepared again when a node forgets it; paging as `Next` reaches the end of each page; consistency, serial consistency and timestamps per statement |
+| **Cluster** | the nodes found in `system.peers` and followed through the topology, status and schema events the server pushes; up to 32,768 requests multiplexed over each connection; `local_dc` for a data center aware choice of node; token-aware routing from a statement's first run, the partition key it binds hashed with Murmur3 and its replicas placed by the keyspace's own replication, `SimpleStrategy` or `NetworkTopologyStrategy` with its racks, as Cassandra places them; reads, and writes marked idempotent, fall over to the next node. `compression=lz4` compresses frames both ways |
+| **ScyllaDB** | shard awareness: a connection to each of a node's shards, one per CPU, dialled through the shard-aware port when it answers, and each request sent on the shard that owns its partition, so that no request hops between shards. Tablets: where a table's tablets live is learnt from the hint ScyllaDB returns with a request that missed, and later requests go straight to the replica and shard. Lightweight transactions, which ScyllaDB marks, go to their replicas in the same order every time, so that they do not contend over Paxos. `shard_aware=false` turns shards off |
+| **Query** | `Exec`, `Query`, `QueryRow`, `ExecBatch` (logged, unlogged, counter); a statement with arguments is prepared once per connection and executed by its id, prepared again when a node forgets it; paging as `Next` reaches the end of each page; consistency, serial consistency and timestamps per statement; `WithTracing` traces one, and `Session.Trace` reads the trace, its events and the shard or thread of each |
 | **Types** | every CQL type: collections, user-defined types, tuples, `duration`, `varint`, `decimal`, and Cassandra 5.0's `vector` |
 | **CDC** | `NewCommitLogSource` reads Apache Cassandra's change data capture as a `cdc.Source`: the commit log segments a node with `cdc_enabled` links into `cdc_raw`, read up to what the index file says is synced, every write to a table `WITH cdc = true`: inserts, updates with the columns set and set to null, collection elements added or the whole collection replaced, row, range and partition deletions. Commit log versions 6 to 8 (Cassandra 3.0 to 5.0), uncompressed or LZ4, Snappy or Deflate. It runs beside the node, one source per node; each change carries a position to resume from, and `Ack` with `Delete` removes the segments read, so that `cdc_raw` does not fill. `NewScyllaCDCSource` reads ScyllaDB's CDC log tables, with pre- and post-images when the table has them, following the CDC generations and their streams |
 
-CI tests against Cassandra 4.1 and 5.0 and ScyllaDB 6.2.
+CI tests against Cassandra 4.1 and 5.0 and ScyllaDB 6.2 on two shards, each with and without compression.
 
 ## CockroachDB
 
@@ -1124,7 +1125,7 @@ CI tests against Neo4j 5, Neo4j 4.4 and Memgraph.
 | `caduceus/clickhouse/stdlib` | the `database/sql` driver for ClickHouse, registered as `caduceus-clickhouse` |
 | `caduceus/mongo` | MongoDB: `Client`, `Database`, `Collection`, `Cursor`, `Session`, `ChangeStream`, `Config` and `ParseConfig`, `CommandTracer`, OP_MSG, its logins, topology and server selection |
 | `caduceus/mongo/bson` | BSON: `Marshal`, `Unmarshal`, `D`, `M`, `A`, `Raw`, `ObjectID`, `Decimal128` and the other BSON types, Extended JSON |
-| `caduceus/cassandra` | Apache Cassandra and ScyllaDB: `Session`, `Iter`, `Row`, `Batch`, `Config` and `ParseConfig`, `UUID`, `Decimal`, `Duration`, `CommitLogSource`, `ScyllaCDCSource`, the native protocol, version 4 |
+| `caduceus/cassandra` | Apache Cassandra and ScyllaDB: `Session`, `Iter`, `Row`, `Batch`, `Config` and `ParseConfig`, `UUID`, `Decimal`, `Duration`, `Trace`, `CommitLogSource`, `ScyllaCDCSource`, the native protocol, version 4, with LZ4, shard awareness and tablets |
 | `caduceus/cockroach` | CockroachDB: `Connect`, `NewPool` and `OpenDB` without the 3.2 handshake, transaction retries (`ExecuteTx`, `ExecuteSQLTx`, `Retrier`), reads `AS OF SYSTEM TIME` (`ReadAsOf`), changefeeds as a `cdc.Source` (`ChangefeedSource`) |
 | `caduceus/oracle` | Oracle Database: `Conn`, `Rows`, `Row`, `Tx`, `Config` and `ParseConfig`, `Number`, `Out`, `LogMinerSource`, TNS, TTC and the O5LOGON login |
 | `caduceus/oracle/stdlib` | the `database/sql` driver for Oracle, registered as `caduceus-oracle` |
