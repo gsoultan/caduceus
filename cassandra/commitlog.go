@@ -101,41 +101,62 @@ type segmentMutation struct {
 	end  int
 }
 
-// readSections reads the sections of segment b that end at or before limit,
-// starting with the one whose marker is at from (0: the first), and calls
-// fn with each one's marker offset and mutations. It returns the offset of the marker after
-// the last section read, which is where the next read starts.
-func readSections(h segmentHeader, b []byte, from, limit int, fn func(int, []segmentMutation) error) (int, error) {
+// readSections reads the sections of segment b that are synced, starting
+// with the one whose marker is at from (0: the first), and calls fn with each
+// one's marker offset and mutations. b is the part of the segment read so
+// far, and synced the offset the CDC index gives. A compressed segment's
+// index counts uncompressed bytes, so upos is the uncompressed offset of the
+// marker at from (ignored when from is 0) and a section is read once its
+// uncompressed end is synced; an uncompressed segment's offsets are the
+// file's. It returns the offset, in the file and uncompressed, of the marker
+// after the last section read, which is where the next read starts.
+func readSections(h segmentHeader, b []byte, from, upos, synced int, fn func(int, []segmentMutation) error) (int, int, error) {
 	if from == 0 {
-		from = h.size
+		from, upos = h.size, h.size
 	}
-	limit = min(limit, len(b))
 	pos := from
-	for pos+8 <= limit {
+	if h.compressor == "" {
+		upos = pos
+	}
+	for pos+8 <= len(b) {
 		next := int(int32(binary.BigEndian.Uint32(b[pos:])))
 		if binary.BigEndian.Uint32(b[pos+4:]) != crcInts(0, uint32(h.id), uint32(uint64(h.id)>>32), uint32(pos)) {
 			break // a marker not yet written
 		}
-		if next <= pos+8 || next > limit {
-			break // the end of the segment, or a section not yet synced
+		if next <= pos+8 || next > len(b) {
+			break // the end of the segment, or a section not yet written
 		}
 		data := b[pos+8 : next]
+		uend := next
+		if h.compressor != "" {
+			if len(data) < 4 {
+				return pos, upos, fmt.Errorf("%w: section at %d: short", errSegment, pos)
+			}
+			n := int(int32(binary.BigEndian.Uint32(data)))
+			if n < 0 || n > 1<<30 {
+				return pos, upos, fmt.Errorf("%w: section at %d: uncompressed length %d", errSegment, pos, n)
+			}
+			uend = upos + 8 + n
+		}
+		if uend > synced {
+			break // a section not yet synced
+		}
 		if h.compressor != "" {
 			var err error
 			if data, err = uncompress(h.compressor, data); err != nil {
-				return pos, fmt.Errorf("%w: section at %d: %v", errSegment, pos, err)
+				return pos, upos, fmt.Errorf("%w: section at %d: %v", errSegment, pos, err)
 			}
 		}
 		muts, err := readMutations(data)
 		if err != nil {
-			return pos, fmt.Errorf("%w: section at %d: %v", errSegment, pos, err)
+			return pos, upos, fmt.Errorf("%w: section at %d: %v", errSegment, pos, err)
 		}
 		if err := fn(pos, muts); err != nil {
-			return pos, err
+			return pos, upos, err
 		}
-		pos = next
+		pos, upos = next, uend
 	}
-	return pos, nil
+	return pos, upos, nil
 }
 
 // readMutations splits a section's data into its mutations.

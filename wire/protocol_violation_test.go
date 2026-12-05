@@ -43,9 +43,9 @@ func TestLoginViolationSaysWhatTheServerSent(t *testing.T) {
 		want:   []string{"BackendKeyData", "32-byte cancel key", "protocol 3.0"},
 		extra:  "&max_protocol_version=3.0",
 	}, {
-		name:   "an offer of the version asked for",
-		answer: negotiation(2),
-		want:   []string{"NegotiateProtocolVersion", "offered protocol 3.2", "asked for 3.2"},
+		name:   "an offer newer than the version asked for",
+		answer: negotiation(3),
+		want:   []string{"NegotiateProtocolVersion", "offered protocol 3.3", "asked for 3.2"},
 	}, {
 		name:   "a short NegotiateProtocolVersion",
 		answer: message(MsgNegotiateProtocol, []byte{0, 0}),

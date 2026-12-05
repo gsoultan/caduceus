@@ -268,17 +268,23 @@ func startupError(asked ProtocolVersion, at int, failure *Error) error {
 }
 
 // negotiate takes up the version a NegotiateProtocolVersion offers: the
-// newest minor version the server speaks, which must be older than the one
-// asked for and no older than the oldest allowed. The names of options it did
+// newest minor version the server speaks, which must be no newer than the one
+// in force and no older than the oldest allowed. The names of options it did
 // not recognise follow, and none are sent.
+//
+// An offer of the version already in force changes nothing and is taken as
+// such. The protocol sends the message for an unrecognised option as well as
+// for an older version, and poolers send it whatever they were asked for, or
+// twice, their own and then the server's: refusing it refused a login pgx
+// and libpq make through the same pooler.
 func (c *Conn) negotiate(body []byte) error {
 	if len(body) < 8 {
 		return violation("a NegotiateProtocolVersion of %d bytes", len(body))
 	}
 	offered := ProtocolVersion(3<<16 | be32(body)&0xffff)
 	switch {
-	case offered >= c.protocol:
-		return violation("a NegotiateProtocolVersion offered protocol %s, asked for %s: an offer must be older than what was asked for",
+	case offered > c.protocol:
+		return violation("a NegotiateProtocolVersion offered protocol %s, asked for %s: an offer must not be newer than what was asked for",
 			offered, c.protocol)
 	case offered < c.config.minProtocol():
 		return fmt.Errorf("%w: the server speaks protocol %s, and min_protocol_version is %s",
