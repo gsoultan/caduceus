@@ -11,6 +11,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"os"
 	"sort"
 	"strconv"
@@ -189,7 +190,10 @@ func (c *Conn) login(ctx context.Context, tlsConfig *tls.Config) error {
 	if err != nil {
 		return err
 	}
-	auth := authenticator{ctx: ctx, conn: c, policy: policy, gssEncrypted: encrypted}
+	auth := authenticator{
+		ctx: ctx, conn: c, policy: policy, gssEncrypted: encrypted,
+		private: encrypted || verifiesServer(tlsConfig) || c.local(),
+	}
 	asked := c.protocol
 	if asked > Protocol30 {
 		if err := c.foreignReply(); err != nil {
@@ -441,6 +445,29 @@ type authenticator struct {
 	// gssEncrypted is a connection encrypted with GSSAPI, whose context
 	// the server takes as the login: it asks for nothing, and that is gss.
 	gssEncrypted bool
+	// private is a connection no one between client and server can read or
+	// answer for the server: encrypted by GSSAPI, TLS whose certificate is
+	// verified, a Unix socket, or loopback.
+	private bool
+}
+
+// verifiesServer reports whether TLS under config checks the server's
+// certificate: by crypto/tls, or by hand where verify-ca or a verify-full
+// without SNI sets VerifyPeerCertificate.
+func verifiesServer(config *tls.Config) bool {
+	return config != nil && (!config.InsecureSkipVerify || config.VerifyPeerCertificate != nil)
+}
+
+// local reports whether the connection is a Unix socket or to loopback,
+// where there is no one between client and server.
+func (c *Conn) local() bool {
+	switch addr := c.netConn.RemoteAddr().(type) {
+	case *net.UnixAddr:
+		return true
+	case *net.TCPAddr:
+		return addr.IP.IsLoopback()
+	}
+	return false
 }
 
 // requireBinding reports whether channel_binding is require.
@@ -501,6 +528,13 @@ func (a *authenticator) handle(body []byte) error {
 	case authCleartext:
 		if err := a.password("password"); err != nil {
 			return err
+		}
+		if !a.private && a.conn.config.RequireAuth == "" {
+			// Under the default sslmode=prefer, someone in the path can
+			// refuse TLS, or offer a certificate of their own, and then ask
+			// for the password in the clear. A server that wants it so is
+			// allowed by naming the method in require_auth.
+			return ErrCleartextPassword
 		}
 		return a.send(AppendString(nil, a.conn.config.Password))
 	case authMD5:
