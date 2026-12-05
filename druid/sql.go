@@ -195,28 +195,39 @@ type Rows struct {
 	err     error
 	open    bool
 	done    bool
+	// long holds a row longer than the read buffer.
+	long []byte
+	// toks are the current row's values, as JSON.
+	toks [][]byte
 }
 
 // line reads one line of the response, without its newline, refusing one
 // past the client's MaxRowSize.
 func (r *Rows) line() ([]byte, error) {
-	var buf []byte
+	chunk, err := r.lines.ReadSlice('\n')
+	if err == nil && len(chunk) <= r.c.maxRow {
+		// The usual case: the line is whole in the read buffer.
+		return chunk[:len(chunk)-1], nil
+	}
+	buf := append(r.long[:0], chunk...)
 	for {
-		chunk, err := r.lines.ReadSlice('\n')
-		buf = append(buf, chunk...)
 		if len(buf) > r.c.maxRow {
 			return nil, fmt.Errorf("druid: a row longer than %d bytes", r.c.maxRow)
 		}
 		if err == nil {
+			r.long = buf
 			return bytes.TrimSuffix(buf, []byte{'\n'}), nil
 		}
 		if errors.Is(err, bufio.ErrBufferFull) {
+			chunk, err = r.lines.ReadSlice('\n')
+			buf = append(buf, chunk...)
 			continue
 		}
 		if errors.Is(err, io.EOF) {
 			if len(buf) == 0 {
 				return nil, io.EOF
 			}
+			r.long = buf
 			return buf, nil
 		}
 		return nil, err
@@ -276,25 +287,24 @@ func (r *Rows) Next() bool {
 		r.Close()
 		return false
 	}
-	var raw []any
-	dec := json.NewDecoder(bytes.NewReader(line))
-	dec.UseNumber()
-	if err := dec.Decode(&raw); err != nil {
-		r.err = fmt.Errorf("druid: decoding a row: %w", err)
+	toks, err := splitRow(line, r.toks[:0])
+	r.toks = toks
+	if err != nil {
+		r.err = err
 		r.Close()
 		return false
 	}
-	if len(raw) != len(r.columns) {
-		r.err = fmt.Errorf("druid: a row has %d values for %d columns", len(raw), len(r.columns))
+	if len(toks) != len(r.columns) {
+		r.err = fmt.Errorf("druid: a row has %d values for %d columns", len(toks), len(r.columns))
 		r.Close()
 		return false
 	}
-	if cap(r.row) < len(raw) {
-		r.row = make([]any, len(raw))
+	if cap(r.row) < len(toks) {
+		r.row = make([]any, len(toks))
 	}
-	r.row = r.row[:len(raw)]
-	for i, v := range raw {
-		value, err := convert(r.columns[i], v)
+	r.row = r.row[:len(toks)]
+	for i, tok := range toks {
+		value, err := rawValue(r.columns[i], tok)
 		if err != nil {
 			r.err = fmt.Errorf("druid: column %s: %w", r.columns[i].Name, err)
 			r.Close()
