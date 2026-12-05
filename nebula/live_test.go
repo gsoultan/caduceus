@@ -196,7 +196,11 @@ func TestLiveErrors(t *testing.T) {
 	}
 	cfg, _ := ParseConfig(os.Getenv("NEBULA_URL"))
 	cfg.Password = "caduceus-wrong-password"
-	if _, err := Connect(ctx, cfg); err != nil && strings.Contains(err.Error(), cfg.Password) {
+	conn, err := Connect(ctx, cfg)
+	if err == nil {
+		conn.Close(ctx)
+	}
+	if err != nil && strings.Contains(err.Error(), cfg.Password) {
 		t.Fatal("the password is in the error")
 	} else if err == nil {
 		t.Log("the server does not check passwords")
