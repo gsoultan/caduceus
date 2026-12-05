@@ -104,6 +104,12 @@ jobs:
           - ./oracle FuzzParseRedo
           - ./oracle FuzzNumber
           - ./oracle FuzzReadReply
+          - ./druid FuzzRows
+          - ./druid FuzzParseConfig
+          - ./druid FuzzRowScan
+          - ./internal/jsontok FuzzSplitArray
+          - ./internal/jsontok FuzzUnquote
+          - ./internal/jsontok FuzzValidNumber
           - ./milvus FuzzDecodeColumn
           - ./milvus FuzzParseConfig
           - ./qdrant FuzzDecodePoint
@@ -450,6 +456,42 @@ jobs:
           ${{ matrix.run }}
           for i in $(seq 1 120); do curl -sf -u elastic:caduceus-secret 'http://127.0.0.1:9200/_cluster/health?wait_for_status=yellow&timeout=1s' >/dev/null && break; sleep 2; done
       - run: go test -race -count=1 ./elastic/...
+
+  live-druid:
+    name: Against Druid 31
+    runs-on: ubuntu-latest
+    env:
+      DRUID_URL: druid://127.0.0.1:8888
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-go@v6
+        with:
+          go-version: ${{ env.GO_VERSION }}
+      - name: Start Druid
+        run: |
+          # The single-machine distribution, which runs ZooKeeper and every
+          # Druid service in one place.
+          curl -sfL https://archive.apache.org/dist/druid/31.0.0/apache-druid-31.0.0-bin.tar.gz | tar xz -C "$RUNNER_TEMP"
+          cd "$RUNNER_TEMP/apache-druid-31.0.0"
+          # Druid 31 runs on Java 17; the runner's default java is newer,
+          # and the task processes Druid forks use whatever java is first.
+          export JAVA_HOME="$JAVA_HOME_17_X64"
+          export PATH="$JAVA_HOME/bin:$PATH"
+          nohup ./bin/start-druid -m 8g > "$RUNNER_TEMP/druid.log" 2>&1 &
+          for i in $(seq 1 180); do
+            curl -sf -XPOST http://127.0.0.1:8888/druid/v2/sql -H 'Content-Type: application/json' \
+              -d '{"query":"SELECT COUNT(*) FROM sys.servers WHERE server_type = '"'"'historical'"'"'"}' | grep -q '"EXPR\$0":1' && break
+            sleep 2
+          done
+      - run: go test -race -count=1 ./druid/...
+      - if: failure()
+        run: |
+          tail -100 "$RUNNER_TEMP/druid.log"
+          # The tasks' own logs say why a task failed.
+          for f in "$RUNNER_TEMP"/apache-druid-31.0.0/var/druid/indexing-logs/* "$RUNNER_TEMP"/apache-druid-31.0.0/var/druid/task/*/log; do
+            [ -f "$f" ] && { echo "== $f"; grep -E 'ERROR|Exception|Caused by' "$f" | head -40; }
+          done
+          tail -50 "$RUNNER_TEMP"/apache-druid-31.0.0/log/middleManager.log 2>/dev/null || true
 
   live-qdrant:
     name: Against Qdrant ${{ matrix.version }}
