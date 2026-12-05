@@ -11,7 +11,8 @@ Package `caduceus/mongo` is one for MongoDB, change streams included; see
 [MongoDB](#mongodb). Package `caduceus/cassandra` is one for Apache Cassandra
 and ScyllaDB; see [Cassandra and ScyllaDB](#cassandra-and-scylladb). Package
 `caduceus/oracle` is one for Oracle Database,
-LogMiner change data capture included; see [Oracle](#oracle). Package `caduceus/elastic` is a client for
+LogMiner change data capture included; see [Oracle](#oracle). Package `caduceus/weaviate` is a client for
+the Weaviate vector database; see [Weaviate](#weaviate). Package `caduceus/elastic` is a client for
 Elasticsearch and OpenSearch; see [Elasticsearch and OpenSearch](#elasticsearch-and-opensearch). Package `caduceus/trino` is a client for
 Trino and PrestoDB; see [Trino and Presto](#trino-and-presto). Package `caduceus/neo4j` is one
 for Neo4j and Memgraph; see [Neo4j and Memgraph](#neo4j-and-memgraph). Package
@@ -981,6 +982,47 @@ err = conn.QueryRow(ctx, "SELECT name FROM users WHERE id = :1", 42).Scan(&name)
 CI tests against Oracle 23ai Free. The protocol is the one 12.2 and later
 speak, so 19c and 21c should work as well.
 
+## Weaviate
+
+Package `caduceus/weaviate` is a client for the Weaviate vector database over
+its REST and GraphQL API, standard library only, in the same module.
+
+```go
+import "github.com/gsoultan/caduceus/weaviate"
+
+client, err := weaviate.Connect(ctx, "weaviate://api-key@localhost:8080")
+if err != nil {
+	return err
+}
+defer client.Close()
+
+err = client.CreateClass(ctx, weaviate.Class{
+	Class:      "Article",
+	Vectorizer: "none",
+	Properties: []weaviate.Property{{Name: "title", DataType: []string{"text"}}},
+})
+_, err = client.BatchCreate(ctx, []weaviate.Object{
+	{Class: "Article", Properties: map[string]any{"title": "Go"}, Vector: embedding},
+})
+hits, err := client.Search(ctx, weaviate.GetRequest{
+	Class: "Article", Properties: []string{"title"}, Additional: []string{"distance"},
+	NearVector: &weaviate.NearVector{Vector: query}, Limit: 5,
+	Where: weaviate.Like("title", "G*"),
+})
+```
+
+| | |
+| :--- | :--- |
+| **Connect** | `weaviate://api-key@host:8080`, `weaviates://` for HTTPS; `api_key`, `tls=true` or `insecure`, `timeout`. `Config.Header` carries a vectorizer module's own key. The API key is never sent to another host on a redirect, nor shown in an error |
+| **Schema** | `CreateClass` with properties, vectorizers, vector index settings, named vectors and multi-tenancy; `Class`, `Classes`, `ClassExists`, `DeleteClass`, `AddProperty`; tenants |
+| **Objects** | `Create`, `Get` (with vectors), `Exists`, `Replace`, `Merge`, `Delete`; `BatchCreate` with each object's failure in a `*BatchError`; `BatchDelete` by filter |
+| **Search** | `Search` from a `GetRequest`: `NearVector`, `NearObject`, `BM25` and `Hybrid`, named target vectors, filters, limit, offset, cursor paging with `After`, autocut and tenants; `Count`; `GraphQL` for queries of your own |
+| **Filters** | `Eq`, `Ne`, `Gt`, `Gte`, `Lt`, `Lte`, `Like`, `ContainsAny`, `ContainsAll`, `IsNull`, `And`, `Or`, over text, numbers, booleans, dates and arrays. Names are checked and values quoted, so a value cannot change a query (fuzzed) |
+| **Errors** | `*weaviate.Error` with the HTTP status and Weaviate's messages; `IsNotFound`; `*GraphQLError`. A response past 64 MiB is refused |
+
+CI tests against Weaviate 1.28 and the latest release, with API key
+authentication.
+
 ## Elasticsearch and OpenSearch
 
 Package `caduceus/elastic` is a client for Elasticsearch and OpenSearch over
@@ -1129,6 +1171,7 @@ CI tests against Neo4j 5, Neo4j 4.4 and Memgraph.
 | `caduceus/cockroach` | CockroachDB: `Connect`, `NewPool` and `OpenDB` without the 3.2 handshake, transaction retries (`ExecuteTx`, `ExecuteSQLTx`, `Retrier`), reads `AS OF SYSTEM TIME` (`ReadAsOf`), changefeeds as a `cdc.Source` (`ChangefeedSource`) |
 | `caduceus/oracle` | Oracle Database: `Conn`, `Rows`, `Row`, `Tx`, `Config` and `ParseConfig`, `Number`, `Out`, `LogMinerSource`, TNS, TTC and the O5LOGON login |
 | `caduceus/oracle/stdlib` | the `database/sql` driver for Oracle, registered as `caduceus-oracle` |
+| `caduceus/weaviate` | Weaviate: `Client`, `Config` and `ParseConfig`, `Class`, `Object`, `GetRequest`, `Where` and its builders, `Error`, over REST and GraphQL |
 | `caduceus/elastic` | Elasticsearch and OpenSearch: `Client`, `Config` and `ParseConfig`, documents, `Bulk`, `Search`, `Scroll`, `KNN`, `SQL`, `Error` |
 | `caduceus/trino` | Trino and PrestoDB: `Client`, `Config` and `ParseConfig`, `Query`, `Exec`, `Rows`, `Type` and `ParseType`, `Literal`, `Assign`, `Error`, over HTTP |
 | `caduceus/neo4j` | Neo4j and Memgraph: `Conn`, `Pool`, `Result`, `Record`, `Tx`, `Config` and `ParseConfig`, `Node`, `Relationship`, `Path` and the temporal and spatial types, Bolt 4.4 and 5.0 to 5.4, PackStream |
@@ -1147,6 +1190,7 @@ MONGO_URL='mongodb://root:…@127.0.0.1:27017/' go test -race ./mongo/...  # Mon
 CASSANDRA_URL='cassandra://cassandra:…@127.0.0.1:9042' CASSANDRA_CDC_DIR=/var/lib/cassandra/cdc_raw go test -race ./cassandra/...  # Cassandra or ScyllaDB
 COCKROACH_URL='postgres://root@127.0.0.1:26257/defaultdb?sslmode=disable' go test -race ./cockroach/...  # CockroachDB
 ORACLE_URL='oracle://app:…@127.0.0.1:1521/FREEPDB1' ORACLE_LOGMINER_URL='oracle://system:…@127.0.0.1:1521/FREEPDB1' go test -race ./oracle/...  # Oracle
+WEAVIATE_URL='weaviate://key@127.0.0.1:8080' go test -race ./weaviate/...  # Weaviate
 ELASTIC_URL='http://elastic:…@127.0.0.1:9200' go test -race ./elastic/...  # Elasticsearch or OpenSearch
 TRINO_URL='http://test@127.0.0.1:8080' go test -race ./trino/...  # Trino
 NEO4J_URL='neo4j://neo4j:…@127.0.0.1:7687' go test -race ./neo4j/...  # Neo4j or Memgraph
