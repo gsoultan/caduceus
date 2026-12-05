@@ -96,6 +96,12 @@ jobs:
           - ./oracle FuzzParseRedo
           - ./oracle FuzzNumber
           - ./oracle FuzzReadReply
+          - ./trino FuzzParseType
+          - ./trino FuzzParseConfig
+          - ./trino FuzzConvertJSON
+          - ./internal/jsontok FuzzSplitArray
+          - ./internal/jsontok FuzzUnquote
+          - ./internal/jsontok FuzzValidNumber
           - ./neo4j FuzzUnpack
           - ./neo4j FuzzParseConfig
     steps:
@@ -389,6 +395,28 @@ jobs:
           for i in $(seq 1 30); do docker exec mongo mongosh --quiet --eval 'db.hello().isWritablePrimary' | grep -q true && break; sleep 1; done
           docker exec mongo mongosh --quiet --eval 'db.getSiblingDB("admin").createUser({user:"root",pwd:"s3cr\u00e9t",roles:["root"]})'
       - run: go test -race -count=1 ./mongo/...
+
+  live-trino:
+    name: Against Trino ${{ matrix.version }}
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        version: ['435', 'latest']
+    env:
+      TRINO_URL: http://caduceus@127.0.0.1:8080
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-go@v6
+        with:
+          go-version: ${{ env.GO_VERSION }}
+      - name: Start Trino
+        run: |
+          docker run -d --name trino -p 8080:8080 trinodb/trino:${{ matrix.version }}
+          # Up is not ready: the tpch catalog answers once the node has
+          # registered itself.
+          for i in $(seq 1 120); do docker exec trino trino --execute 'SELECT count(*) FROM tpch.tiny.nation' >/dev/null 2>&1 && break; sleep 2; done
+      - run: go test -race -count=1 ./trino/...
 
   live-neo4j:
     name: Against ${{ matrix.name }}
