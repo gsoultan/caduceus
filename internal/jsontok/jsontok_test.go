@@ -8,13 +8,21 @@ import (
 )
 
 func FuzzSplitArray(f *testing.F) {
-	for _, s := range []string{`[1,"a\"]",[2,{"b":"]"}],null]`, ` [ ] `, `[1,]`, `["\ud800"]`} {
+	for _, s := range []string{`[1,"a\"]",[2,{"b":"]"}],null]`, ` [ ] `, `[1,]`, `["\ud800"]`, `null`, ` null `} {
 		f.Add(s)
 	}
 	f.Fuzz(func(t *testing.T, s string) {
 		var std []json.RawMessage
 		stdErr := json.Unmarshal([]byte(s), &std)
 		toks, err := SplitArray([]byte(s), nil)
+		if stdErr == nil && std == nil {
+			// encoding/json reads a bare null as a nil slice; a row is
+			// never null, so SplitArray refuses it.
+			if err == nil {
+				t.Fatalf("%q: SplitArray took a bare null", s)
+			}
+			return
+		}
 		if stdErr == nil {
 			// What encoding/json takes, SplitArray splits the same way.
 			if err != nil || len(toks) != len(std) {
