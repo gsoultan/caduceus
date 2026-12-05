@@ -3,6 +3,7 @@
 package grpcx
 
 import (
+	"bytes"
 	"context"
 	"crypto/tls"
 	"encoding/binary"
@@ -10,8 +11,10 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"runtime"
 	"strings"
 	"testing"
+	"testing/iotest"
 	"time"
 )
 
@@ -98,5 +101,28 @@ func TestTimeout(t *testing.T) {
 		if got := timeout(d); got != want {
 			t.Errorf("timeout(%v) = %s, want %s", d, got, want)
 		}
+	}
+}
+
+func TestReadMessageGrows(t *testing.T) {
+	c := &Client{maxRecv: 64 << 20}
+	// A prefix that promises 60 MiB, followed by 3 bytes, must fail without
+	// allocating the 60 MiB.
+	var before, after runtime.MemStats
+	runtime.ReadMemStats(&before)
+	_, err := c.readMessage(bytes.NewReader([]byte{0, 0x03, 0xC0, 0, 0, 1, 2, 3}))
+	runtime.ReadMemStats(&after)
+	if !errors.Is(err, io.ErrUnexpectedEOF) {
+		t.Fatalf("readMessage() = %v, want io.ErrUnexpectedEOF", err)
+	}
+	if grew := after.TotalAlloc - before.TotalAlloc; grew > 4<<20 {
+		t.Fatalf("a truncated message allocated %d bytes", grew)
+	}
+	// A message longer than the first allocation arrives whole.
+	payload := bytes.Repeat([]byte{7}, 3<<20+5)
+	frame := binary.BigEndian.AppendUint32([]byte{0}, uint32(len(payload)))
+	msg, err := c.readMessage(io.MultiReader(bytes.NewReader(frame), iotest.HalfReader(bytes.NewReader(payload))))
+	if err != nil || !bytes.Equal(msg, payload) {
+		t.Fatalf("readMessage() = %d bytes, %v", len(msg), err)
 	}
 }
