@@ -12,7 +12,8 @@ Package `caduceus/mongo` is one for MongoDB, change streams included; see
 and ScyllaDB; see [Cassandra and ScyllaDB](#cassandra-and-scylladb). Package
 `caduceus/oracle` is one for Oracle Database,
 LogMiner change data capture included; see [Oracle](#oracle). Package `caduceus/arangodb` is a client for
-ArangoDB; see [ArangoDB](#arangodb). Package `caduceus/redis` is a client for
+ArangoDB; see [ArangoDB](#arangodb). Package `caduceus/druid` is a client for
+Apache Druid; see [Druid](#druid). Package `caduceus/redis` is a client for
 Redis and Redis Stack vector search; see [Redis](#redis). Package `caduceus/qdrant` is a client for
 the Qdrant vector database; see [Qdrant](#qdrant). Package `caduceus/milvus` is a client for
 the Milvus vector database; see [Milvus](#milvus). Package `caduceus/weaviate` is a client for
@@ -1014,6 +1015,46 @@ names, err := arangodb.All[string](ctx, client,
 
 CI tests against ArangoDB 3.11 and 3.12.
 
+## Druid
+
+Package `caduceus/druid` is a client for Apache Druid over its HTTP API,
+standard library only, in the same module.
+
+```go
+import "github.com/gsoultan/caduceus/druid"
+
+client, err := druid.Connect(ctx, "druid://localhost:8888?sqlTimeZone=UTC")
+if err != nil {
+	return err
+}
+defer client.Close()
+
+rows, err := client.Query(ctx, `SELECT channel, COUNT(*) FROM wikipedia
+	WHERE __time >= ? GROUP BY 1 ORDER BY 2 DESC LIMIT 5`, since)
+if err != nil {
+	return err
+}
+defer rows.Close()
+for rows.Next() {
+	var channel string
+	var n int64
+	if err := rows.Scan(&channel, &n); err != nil {
+		return err
+	}
+}
+return rows.Err()
+```
+
+| | |
+| :--- | :--- |
+| **Connect** | `druid://user:password@router:8888`, `druids://` for HTTPS, with basic authentication; every other option is a query context entry, such as `sqlTimeZone`, `timeout` or `useCache`. The password never follows a redirect to another host |
+| **SQL** | `Query` streams rows a line at a time and checks Druid's closing blank line, so results cut short are `ErrTruncated`, not fewer rows; `?` parameters typed as VARCHAR, BIGINT, DOUBLE, BOOLEAN, TIMESTAMP and ARRAY; each query gets an id, and closing its rows early or cancelling its context cancels it on Druid; `Cancel` by id |
+| **Types** | Columns carry their name, Druid type and SQL type; `TIMESTAMP` and `DATE` come back as `time.Time`, the integers as `int64`, `DOUBLE` and `FLOAT` as `float64` (NaN and infinities too), `BOOLEAN` as `bool`, arrays as `[]any`, complex types as decoded JSON |
+| **Ingestion and more** | `SubmitSQLTask` for SQL-based ingestion (INSERT and REPLACE on the multi-stage engine), `TaskStatus` and `WaitTask`; `Native` for native JSON queries; `Datasources`, `DropDatasource`, `Ping`, `Version` |
+| **Errors** | `*druid.Error` with the HTTP status and Druid's error code, category and message, from Druid 28's error format or the one before. Rows are bounded at 16 MiB and other responses at 64 MiB (fuzzed) |
+
+CI tests against Druid 31 on a single machine.
+
 ## Redis
 
 Package `caduceus/redis` is a client for Redis and Redis Stack over RESP3, or
@@ -1331,6 +1372,7 @@ CI tests against Neo4j 5, Neo4j 4.4 and Memgraph.
 | `caduceus/oracle` | Oracle Database: `Conn`, `Rows`, `Row`, `Tx`, `Config` and `ParseConfig`, `Number`, `Out`, `LogMinerSource`, TNS, TTC and the O5LOGON login |
 | `caduceus/oracle/stdlib` | the `database/sql` driver for Oracle, registered as `caduceus-oracle` |
 | `caduceus/arangodb` | ArangoDB: `Client`, `Config` and `ParseConfig`, `Query`, `Cursor`, `All`, documents, collections, databases and graphs, `Error`, over HTTP |
+| `caduceus/druid` | Apache Druid: `Client`, `Config` and `ParseConfig`, `Query`, `Rows`, `Column`, `SubmitSQLTask`, `WaitTask`, `Native`, `Error`, over HTTP |
 | `caduceus/redis` | Redis and Redis Stack: `Client`, `Conn`, `Config` and `ParseConfig`, `Do`, `Pipeline`, RESP3 replies, `IndexDef`, `KNN`, `Search`, `Error` |
 | `caduceus/qdrant` | Qdrant: `Client`, `Config` and `ParseConfig`, collections, `Point`, `Search`, `Filter` and its conditions, `Error`, over gRPC |
 | `caduceus/milvus` | Milvus: `Client`, `Config` and `ParseConfig`, `Schema`, `Column`, `Index`, `Search`, `Query`, `ResultSet`, `Error`, over gRPC |
@@ -1354,6 +1396,7 @@ CASSANDRA_URL='cassandra://cassandra:…@127.0.0.1:9042' CASSANDRA_CDC_DIR=/var/
 COCKROACH_URL='postgres://root@127.0.0.1:26257/defaultdb?sslmode=disable' go test -race ./cockroach/...  # CockroachDB
 ORACLE_URL='oracle://app:…@127.0.0.1:1521/FREEPDB1' ORACLE_LOGMINER_URL='oracle://system:…@127.0.0.1:1521/FREEPDB1' go test -race ./oracle/...  # Oracle
 ARANGO_URL='arangodb://root:secret@127.0.0.1:8529' go test -race ./arangodb/...  # ArangoDB
+DRUID_URL='druid://127.0.0.1:8888' go test -race ./druid/...  # Druid
 REDIS_URL='redis://:pass@127.0.0.1:6379' go test -race ./redis/...  # Redis
 QDRANT_URL='qdrant://127.0.0.1:6334?api_key=…' go test -race ./qdrant/...  # Qdrant
 MILVUS_URL='milvus://root:Milvus@127.0.0.1:19530' go test -race ./milvus/...  # Milvus
