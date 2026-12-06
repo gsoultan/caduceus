@@ -12,7 +12,8 @@ Package `caduceus/mongo` is one for MongoDB, change streams included; see
 and ScyllaDB; see [Cassandra and ScyllaDB](#cassandra-and-scylladb). Package
 `caduceus/oracle` is one for Oracle Database,
 LogMiner change data capture included; see [Oracle](#oracle). Package `caduceus/arangodb` is a client for
-ArangoDB; see [ArangoDB](#arangodb). Package `caduceus/hive` is a client for
+ArangoDB; see [ArangoDB](#arangodb). Package `caduceus/gremlin` is a client for
+Gremlin servers such as JanusGraph and Neptune; see [Gremlin](#gremlin-janusgraph-gremlin-server-and-neptune). Package `caduceus/hive` is a client for
 HiveServer2 and the Spark Thrift Server; see [Hive and Spark SQL](#hive-and-spark-sql). Package `caduceus/druid` is a client for
 Apache Druid; see [Druid](#druid). Package `caduceus/redis` is a client for
 Redis and Redis Stack vector search; see [Redis](#redis). Package `caduceus/qdrant` is a client for
@@ -1017,6 +1018,37 @@ names, err := arangodb.All[string](ctx, client,
 
 CI tests against ArangoDB 3.11 and 3.12.
 
+## Gremlin: JanusGraph, Gremlin Server and Neptune
+
+Package `caduceus/gremlin` is a client for Gremlin servers, written on the
+standard library alone, with its own WebSocket client and GraphSON 3.0
+codec. It is in the same module.
+
+```go
+import "github.com/gsoultan/caduceus/gremlin"
+
+client, err := gremlin.Open(ctx, "gremlin://localhost:8182/gremlin")
+if err != nil {
+	return err
+}
+defer client.Close()
+
+results, err := client.Submit(ctx,
+	"g.V().hasLabel('person').has('age', gt(min)).values('name')",
+	map[string]any{"min": 30})
+```
+
+| | |
+| :--- | :--- |
+| **Connect** | `gremlin://user:password@host:8182/gremlin`, `gremlins://` (or `wss://`) for TLS. The server's SASL PLAIN challenge is answered from the user and password. `Config.Sign` signs the WebSocket upgrade, for Amazon Neptune's IAM authentication, and `Config.Header` adds headers to it |
+| **Requests** | Scripts with bindings, which are sent typed: the integer and float types, `bool`, `string`, `time.Time`, `[]byte`, `*big.Int`, and slices and maps of those. `Submit` collects the results, up to 256 MiB; `Stream` calls a function for each as the server's batches arrive. `traversal_source` aliases `g`, and `evaluation_timeout` bounds scripts on the server |
+| **Results** | `Vertex`, `Edge`, `VertexProperty`, `Property`, `Path`; `int32`, `int64`, `float32`, `float64` as the server types them; `*big.Int`, `json.Number` for big decimals; `time.Time`; `[]any`; and `map[any]any`, with `T` tokens such as `id` as keys. JanusGraph's edge ids are `RelationID`, and go back as bindings. Bulk sets are expanded, up to a million items |
+| **Connections** | A pool of WebSocket connections, one request at a time on each. The WebSocket client masks its frames, answers pings, reassembles fragments and checks every limit. Cancelling a context closes the connection, since Gremlin cannot cancel a script |
+| **Errors** | `*gremlin.Error` with the status code (597 for a failed script, 598 for a timeout, 401 for a refused login), the message and the exception classes. Messages are bounded at 64 MiB, and the frame reader, the GraphSON decoder and the connection string parser are fuzzed |
+
+CI tests against JanusGraph 1.1 and Gremlin Server 3.7, with TLS and a
+login.
+
 ## Hive and Spark SQL
 
 Package `caduceus/hive` is a client for HiveServer2 and the Spark Thrift
@@ -1446,6 +1478,7 @@ CI tests against Neo4j 5, Neo4j 4.4 and Memgraph.
 | `caduceus/oracle` | Oracle Database: `Conn`, `Rows`, `Row`, `Tx`, `Config` and `ParseConfig`, `Number`, `Out`, `LogMinerSource`, TNS, TTC and the O5LOGON login |
 | `caduceus/oracle/stdlib` | the `database/sql` driver for Oracle, registered as `caduceus-oracle` |
 | `caduceus/arangodb` | ArangoDB: `Client`, `Config` and `ParseConfig`, `Query`, `Cursor`, `All`, documents, collections, databases and graphs, `Error`, over HTTP |
+| `caduceus/gremlin` | Gremlin servers (JanusGraph, Gremlin Server, Neptune): `Client`, `Conn`, `Config` and `ParseConfig`, `Submit`, `Stream`, `Vertex`, `Edge`, `Path`, `Error`, over a WebSocket with GraphSON 3.0 |
 | `caduceus/hive` | HiveServer2 and the Spark Thrift Server: `Client`, `Conn`, `Config` and `ParseConfig`, `Query`, `Rows`, `Column`, `Bind`, `Literal`, `Error`, over Thrift (binary with SASL, or HTTP) |
 | `caduceus/nebula` | NebulaGraph: `Client`, `Conn`, `Config` and `ParseConfig`, `Execute`, `ResultSet`, `Vertex`, `Edge`, `Path`, `Error`, over Thrift |
 | `caduceus/druid` | Apache Druid: `Client`, `Config` and `ParseConfig`, `Query`, `Rows`, `Column`, `SubmitSQLTask`, `WaitTask`, `Native`, `Error`, over HTTP |
@@ -1472,6 +1505,7 @@ CASSANDRA_URL='cassandra://cassandra:…@127.0.0.1:9042' CASSANDRA_CDC_DIR=/var/
 COCKROACH_URL='postgres://root@127.0.0.1:26257/defaultdb?sslmode=disable' go test -race ./cockroach/...  # CockroachDB
 ORACLE_URL='oracle://app:…@127.0.0.1:1521/FREEPDB1' ORACLE_LOGMINER_URL='oracle://system:…@127.0.0.1:1521/FREEPDB1' go test -race ./oracle/...  # Oracle
 ARANGO_URL='arangodb://root:secret@127.0.0.1:8529' go test -race ./arangodb/...  # ArangoDB
+GREMLIN_URL='gremlin://127.0.0.1:8182/gremlin' go test -race ./gremlin/...  # JanusGraph or Gremlin Server
 HIVE_URL='hive://127.0.0.1:10000/default' go test -race ./hive/...  # HiveServer2 or the Spark Thrift Server
 NEBULA_URL='nebula://root:nebula@127.0.0.1:9669' NEBULA_STORAGE=storaged0:9779 go test -race ./nebula/...  # NebulaGraph
 DRUID_URL='druid://127.0.0.1:8888' go test -race ./druid/...  # Druid
