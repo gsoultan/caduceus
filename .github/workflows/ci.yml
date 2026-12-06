@@ -104,6 +104,8 @@ jobs:
           - ./oracle FuzzParseRedo
           - ./oracle FuzzNumber
           - ./oracle FuzzReadReply
+          - ./gremlin FuzzReply
+          - ./gremlin FuzzParseConfig
           - ./nebula FuzzResponse
           - ./nebula FuzzParseConfig
           - ./hive FuzzBind
@@ -464,6 +466,56 @@ jobs:
           ${{ matrix.run }}
           for i in $(seq 1 120); do curl -sf -u elastic:caduceus-secret 'http://127.0.0.1:9200/_cluster/health?wait_for_status=yellow&timeout=1s' >/dev/null && break; sleep 2; done
       - run: go test -race -count=1 ./elastic/...
+
+  live-gremlin:
+    name: Against ${{ matrix.name }}
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: JanusGraph 1.1
+            image: janusgraph/janusgraph:1.1.0
+            secure: false
+            url: gremlin://127.0.0.1:8182/gremlin
+          - name: Gremlin Server 3.7
+            image: tinkerpop/gremlin-server:3.7.3
+            secure: false
+            url: gremlin://127.0.0.1:8182/gremlin
+          - name: Gremlin Server 3.7 with TLS and a login
+            image: tinkerpop/gremlin-server:3.7.3
+            secure: true
+            url: gremlins://stephen:password@127.0.0.1:8182/gremlin?tls=insecure
+    env:
+      GREMLIN_URL: ${{ matrix.url }}
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-go@v6
+        with:
+          go-version: ${{ env.GO_VERSION }}
+      - name: Start the server
+        run: |
+          if [ "${{ matrix.secure }}" = true ]; then
+            # The default configuration, with a self-signed certificate and
+            # the credentials graph's login (stephen, password).
+            cat > "$RUNNER_TEMP/secure.sh" <<'SH'
+          keytool -genkeypair -alias server -keyalg RSA -keysize 2048 -validity 30 -dname CN=localhost \
+            -keystore /tmp/server.jks -storepass changeit -keypass changeit -storetype JKS
+          sed '/^ssl: {/,/}/d' conf/gremlin-server.yaml > /tmp/secure.yaml
+          printf '\nauthentication: {authenticator: org.apache.tinkerpop.gremlin.server.auth.SimpleAuthenticator, config: {credentialsDb: conf/tinkergraph-credentials.properties}}\nssl: {enabled: true, keyStore: /tmp/server.jks, keyStorePassword: changeit}\n' >> /tmp/secure.yaml
+          exec /docker-entrypoint.sh /tmp/secure.yaml
+          SH
+            docker run -d --name gremlin -p 8182:8182 -v "$RUNNER_TEMP/secure.sh:/secure.sh:ro" --entrypoint bash ${{ matrix.image }} /secure.sh
+          else
+            docker run -d --name gremlin -p 8182:8182 ${{ matrix.image }}
+          fi
+          for i in $(seq 1 90); do
+            docker logs gremlin 2>&1 | grep -q 'Channel started at port 8182' && break
+            sleep 2
+          done
+      - run: go test -race -count=1 ./gremlin/...
+      - if: failure()
+        run: docker logs gremlin 2>&1 | tail -100
 
   live-hive:
     name: Against ${{ matrix.name }}
