@@ -105,6 +105,12 @@ jobs:
           - ./oracle FuzzNumber
           - ./oracle FuzzReadReply
           - ./arangodb FuzzParseConfig
+          - ./nebula FuzzResponse
+          - ./nebula FuzzParseConfig
+          - ./hive FuzzBind
+          - ./hive FuzzParseConfig
+          - ./hive FuzzReplies
+          - ./internal/thrift FuzzReader
           - ./druid FuzzRows
           - ./druid FuzzParseConfig
           - ./druid FuzzRowScan
@@ -488,6 +494,86 @@ jobs:
             sleep 2
           done
       - run: go test -race -count=1 ./arangodb/...
+
+  live-hive:
+    name: Against ${{ matrix.name }}
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: Hive 4.0.1
+            image: apache/hive:4.0.1
+            run: ""
+            env: "-e SERVICE_NAME=hiveserver2"
+            port: "10000"
+            url: hive://127.0.0.1:10000/default
+            probe: beeline -u jdbc:hive2://localhost:10000/default
+          - name: Spark 3.5.3 Thrift Server
+            image: apache/spark:3.5.3
+            run: /opt/spark/sbin/start-thriftserver.sh
+            env: "-e SPARK_NO_DAEMONIZE=true"
+            port: "10000"
+            url: hive://127.0.0.1:10000/default
+            probe: /opt/spark/bin/beeline -u jdbc:hive2://localhost:10000/default
+          - name: Spark 3.5.3 Thrift Server over HTTP
+            image: apache/spark:3.5.3
+            run: /opt/spark/sbin/start-thriftserver.sh --hiveconf hive.server2.transport.mode=http --hiveconf hive.server2.thrift.http.port=10001
+            env: "-e SPARK_NO_DAEMONIZE=true"
+            port: "10001"
+            url: hive://127.0.0.1:10001/default?transport=http
+            probe: /opt/spark/bin/beeline -u "jdbc:hive2://localhost:10001/default;transportMode=http;httpPath=cliservice"
+    env:
+      HIVE_URL: ${{ matrix.url }}
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-go@v6
+        with:
+          go-version: ${{ env.GO_VERSION }}
+      - name: Start the server
+        run: |
+          docker run -d --name hive -p ${{ matrix.port }}:${{ matrix.port }} ${{ matrix.env }} ${{ matrix.image }} ${{ matrix.run }}
+          # Docker opens the published port before the server listens, so a
+          # bare TCP check passes too early. Wait for a real query instead.
+          for i in $(seq 1 90); do
+            docker exec hive ${{ matrix.probe }} -e 'select 1' >/dev/null 2>&1 && exit 0
+            sleep 2
+          done
+          echo "::error::the server never answered a query"; exit 1
+      - run: go test -race -count=1 ./hive/... ./internal/thrift/...
+      - if: failure()
+        run: docker logs hive 2>&1 | tail -100
+
+  live-nebula:
+    name: Against NebulaGraph 3.8
+    runs-on: ubuntu-latest
+    env:
+      NEBULA_URL: nebula://root:nebula@127.0.0.1:9669
+      NEBULA_STORAGE: storaged0:9779
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-go@v6
+        with:
+          go-version: ${{ env.GO_VERSION }}
+      - name: Start NebulaGraph
+        run: |
+          # One meta, one storage and one graph service, with authorization
+          # on. The tests register the storage host and make their space.
+          docker network create nebula
+          docker run -d --name metad0 --network nebula vesoft/nebula-metad:v3.8.0 \
+            --meta_server_addrs=metad0:9559 --local_ip=metad0 --ws_ip=metad0 --port=9559 --ws_http_port=19559 --data_path=/data/meta --log_dir=/logs
+          docker run -d --name storaged0 --network nebula vesoft/nebula-storaged:v3.8.0 \
+            --meta_server_addrs=metad0:9559 --local_ip=storaged0 --ws_ip=storaged0 --port=9779 --ws_http_port=19779 --data_path=/data/storage --log_dir=/logs
+          docker run -d --name graphd --network nebula -p 9669:9669 vesoft/nebula-graphd:v3.8.0 \
+            --meta_server_addrs=metad0:9559 --local_ip=graphd --ws_ip=graphd --port=9669 --ws_http_port=19669 --log_dir=/logs --enable_authorize=true
+          for i in $(seq 1 60); do
+            (exec 3<>/dev/tcp/127.0.0.1/9669) 2>/dev/null && break
+            sleep 2
+          done
+          sleep 5
+      - run: go test -race -count=1 ./nebula/...
+      - if: failure()
+        run: for c in metad0 storaged0 graphd; do echo "== $c"; docker logs $c 2>&1 | tail -30; done
 
   live-druid:
     name: Against Druid 31
