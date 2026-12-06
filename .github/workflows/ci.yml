@@ -105,6 +105,8 @@ jobs:
           - ./oracle FuzzNumber
           - ./oracle FuzzReadReply
           - ./arangodb FuzzParseConfig
+          - ./redis FuzzReply
+          - ./redis FuzzParseConfig
           - ./milvus FuzzDecodeColumn
           - ./milvus FuzzParseConfig
           - ./qdrant FuzzDecodePoint
@@ -480,6 +482,29 @@ jobs:
             sleep 2
           done
       - run: go test -race -count=1 ./arangodb/...
+
+  live-redis:
+    name: Against ${{ matrix.image }}
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        image: ['redis/redis-stack-server:7.4.0-v1', 'redis:7.4', 'redis:5']
+    env:
+      REDIS_URL: redis://:caduceus-pass@127.0.0.1:6379
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-go@v6
+        with:
+          go-version: ${{ env.GO_VERSION }}
+      - name: Start Redis
+        run: |
+          case "${{ matrix.image }}" in
+            *stack*) docker run -d --name redis -p 6379:6379 -e REDIS_ARGS="--requirepass caduceus-pass" ${{ matrix.image }} ;;
+            *) docker run -d --name redis -p 6379:6379 ${{ matrix.image }} redis-server --requirepass caduceus-pass ;;
+          esac
+          for i in $(seq 1 30); do docker exec redis redis-cli -a caduceus-pass --no-auth-warning ping 2>/dev/null | grep -q PONG && break; sleep 1; done
+      - run: go test -race -count=1 ./redis/...
 
   live-qdrant:
     name: Against Qdrant ${{ matrix.version }}
