@@ -104,6 +104,7 @@ jobs:
           - ./oracle FuzzParseRedo
           - ./oracle FuzzNumber
           - ./oracle FuzzReadReply
+          - ./arangodb FuzzParseConfig
           - ./gremlin FuzzReply
           - ./gremlin FuzzParseConfig
           - ./nebula FuzzResponse
@@ -466,6 +467,35 @@ jobs:
           ${{ matrix.run }}
           for i in $(seq 1 120); do curl -sf -u elastic:caduceus-secret 'http://127.0.0.1:9200/_cluster/health?wait_for_status=yellow&timeout=1s' >/dev/null && break; sleep 2; done
       - run: go test -race -count=1 ./elastic/...
+
+  live-arangodb:
+    name: Against ArangoDB ${{ matrix.version }}
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        version: ["3.11.14", "3.12.14"]
+    services:
+      arangodb:
+        image: arangodb:${{ matrix.version }}
+        env:
+          ARANGO_ROOT_PASSWORD: secret
+        ports:
+          - 8529:8529
+    env:
+      ARANGO_URL: arangodb://root:secret@127.0.0.1:8529
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-go@v6
+        with:
+          go-version: ${{ env.GO_VERSION }}
+      - name: Wait for ArangoDB
+        run: |
+          for i in $(seq 1 60); do
+            curl -sf -u root:secret http://127.0.0.1:8529/_api/version && break
+            sleep 2
+          done
+      - run: go test -race -count=1 ./arangodb/...
 
   live-gremlin:
     name: Against ${{ matrix.name }}
