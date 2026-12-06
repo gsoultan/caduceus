@@ -12,7 +12,8 @@ Package `caduceus/mongo` is one for MongoDB, change streams included; see
 and ScyllaDB; see [Cassandra and ScyllaDB](#cassandra-and-scylladb). Package
 `caduceus/oracle` is one for Oracle Database,
 LogMiner change data capture included; see [Oracle](#oracle). Package `caduceus/druid` is a client for
-Apache Druid; see [Druid](#druid). Package `caduceus/qdrant` is a client for
+Apache Druid; see [Druid](#druid). Package `caduceus/redis` is a client for
+Redis and Redis Stack vector search; see [Redis](#redis). Package `caduceus/qdrant` is a client for
 the Qdrant vector database; see [Qdrant](#qdrant). Package `caduceus/milvus` is a client for
 the Milvus vector database; see [Milvus](#milvus). Package `caduceus/weaviate` is a client for
 the Weaviate vector database; see [Weaviate](#weaviate). Package `caduceus/elastic` is a client for
@@ -1025,6 +1026,45 @@ return rows.Err()
 
 CI tests against Druid 31 on a single machine.
 
+## Redis
+
+Package `caduceus/redis` is a client for Redis and Redis Stack over RESP3, or
+RESP2 for servers before Redis 6, standard library only, in the same module:
+commands of every kind, a connection pool, and Redis Stack's vector search.
+
+```go
+import "github.com/gsoultan/caduceus/redis"
+
+client, err := redis.Open(ctx, "redis://default:secret@localhost:6379/0")
+if err != nil {
+	return err
+}
+defer client.Close()
+
+err = client.CreateIndex(ctx, redis.IndexDef{
+	Name: "docs", Prefixes: []string{"doc:"},
+	Schema: []redis.SchemaField{
+		{Name: "title", Type: "TEXT"},
+		{Name: "embedding", Type: "VECTOR", Vector: &redis.VectorField{Dim: 384, Distance: "COSINE"}},
+	},
+})
+_, err = client.HSet(ctx, "doc:1", "title", "Go", "embedding", redis.VectorBytes(embedding))
+hits, err := client.KNN(ctx, redis.KNN{
+	Index: "docs", Field: "embedding", Vector: query, K: 5, Return: []string{"title"},
+})
+```
+
+| | |
+| :--- | :--- |
+| **Connect** | `redis://user:password@host:6379/db`, `rediss://` for TLS, `unix:///path.sock`; `protocol` (3 by default, 2), `client_name`, `connect_timeout`, `tls=insecure`, and the `pool_*` options. `HELLO 3` logs in, falling back to `AUTH` on servers without it |
+| **Commands** | `Do` any command and `Pipeline` many in one round trip; every RESP3 type: maps, sets, doubles (with infinities and NaN), booleans, big numbers, verbatim strings, attributes; push messages are set aside. Helpers `Get`, `Set`, `Del`, `Exists`, `Expire`, `HSet`, `HGetAll`, and `String`, `Int`, `StringMap` to read replies. `WithConn` for `MULTI` and `WATCH` |
+| **Vector search** | `CreateIndex` on hashes or JSON with TEXT, TAG, NUMERIC, GEO and HNSW or FLAT VECTOR fields; `KNN` with a prefilter and `EF_RUNTIME`; `Search` with return fields, sorting, paging and parameters, in RESP2's or RESP3's reply form; `DropIndex`, `Indexes`; `VectorBytes` and `BytesVector` |
+| **Contexts** | A deadline or cancellation interrupts the socket; the connection, which may be mid-reply, is closed and the pool opens another |
+| **Errors** | `*redis.Error` with its kind (`ERR`, `WRONGTYPE`, `WRONGPASS`) and message, in place in a pipeline's replies; `ErrNil`. Replies are bounded: bulk strings at 512 MiB, 16 Mi elements and 64 levels (fuzzed). The password never appears in an error |
+
+CI tests against Redis Stack 7.4, Redis 7.4 and Redis 5, which speaks only
+RESP2.
+
 ## Qdrant
 
 Package `caduceus/qdrant` is a client for the Qdrant vector database over its
@@ -1303,6 +1343,7 @@ CI tests against Neo4j 5, Neo4j 4.4 and Memgraph.
 | `caduceus/oracle` | Oracle Database: `Conn`, `Rows`, `Row`, `Tx`, `Config` and `ParseConfig`, `Number`, `Out`, `LogMinerSource`, TNS, TTC and the O5LOGON login |
 | `caduceus/oracle/stdlib` | the `database/sql` driver for Oracle, registered as `caduceus-oracle` |
 | `caduceus/druid` | Apache Druid: `Client`, `Config` and `ParseConfig`, `Query`, `Rows`, `Column`, `SubmitSQLTask`, `WaitTask`, `Native`, `Error`, over HTTP |
+| `caduceus/redis` | Redis and Redis Stack: `Client`, `Conn`, `Config` and `ParseConfig`, `Do`, `Pipeline`, RESP3 replies, `IndexDef`, `KNN`, `Search`, `Error` |
 | `caduceus/qdrant` | Qdrant: `Client`, `Config` and `ParseConfig`, collections, `Point`, `Search`, `Filter` and its conditions, `Error`, over gRPC |
 | `caduceus/milvus` | Milvus: `Client`, `Config` and `ParseConfig`, `Schema`, `Column`, `Index`, `Search`, `Query`, `ResultSet`, `Error`, over gRPC |
 | `caduceus/weaviate` | Weaviate: `Client`, `Config` and `ParseConfig`, `Class`, `Object`, `GetRequest`, `Where` and its builders, `Error`, over REST and GraphQL |
@@ -1325,6 +1366,7 @@ CASSANDRA_URL='cassandra://cassandra:…@127.0.0.1:9042' CASSANDRA_CDC_DIR=/var/
 COCKROACH_URL='postgres://root@127.0.0.1:26257/defaultdb?sslmode=disable' go test -race ./cockroach/...  # CockroachDB
 ORACLE_URL='oracle://app:…@127.0.0.1:1521/FREEPDB1' ORACLE_LOGMINER_URL='oracle://system:…@127.0.0.1:1521/FREEPDB1' go test -race ./oracle/...  # Oracle
 DRUID_URL='druid://127.0.0.1:8888' go test -race ./druid/...  # Druid
+REDIS_URL='redis://:pass@127.0.0.1:6379' go test -race ./redis/...  # Redis
 QDRANT_URL='qdrant://127.0.0.1:6334?api_key=…' go test -race ./qdrant/...  # Qdrant
 MILVUS_URL='milvus://root:Milvus@127.0.0.1:19530' go test -race ./milvus/...  # Milvus
 WEAVIATE_URL='weaviate://key@127.0.0.1:8080' go test -race ./weaviate/...  # Weaviate
