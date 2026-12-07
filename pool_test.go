@@ -343,3 +343,51 @@ func must[T any](v T, err error) T {
 	}
 	return v
 }
+
+// Connections opened together must not all expire together: with a jitter,
+// each one draws its own lifetime in [MaxConnLifetime, +jitter).
+func TestPoolLifetimeJitter(t *testing.T) {
+	config, err := ParsePoolConfig("postgres://u@db/app?sslmode=disable&pool_max_conn_lifetime=1h&pool_max_conn_lifetime_jitter=5m")
+	if err != nil {
+		t.Fatalf("ParsePoolConfig() = %v", err)
+	}
+	if config.MaxConnLifetimeJitter != 5*time.Minute {
+		t.Fatalf("MaxConnLifetimeJitter = %v, want 5m", config.MaxConnLifetimeJitter)
+	}
+	if _, ok := config.ConnConfig.RuntimeParams["pool_max_conn_lifetime_jitter"]; ok {
+		t.Fatal("pool_max_conn_lifetime_jitter would be sent to the server")
+	}
+
+	p := &Pool{config: config.withDefaults()}
+	seen := map[time.Duration]bool{}
+	for range 200 {
+		d := p.lifetime()
+		if d < time.Hour || d >= time.Hour+5*time.Minute {
+			t.Fatalf("lifetime() = %v, want [1h, 1h5m)", d)
+		}
+		seen[d] = true
+	}
+	if len(seen) < 2 {
+		t.Fatal("every connection drew the same lifetime; the jitter does nothing")
+	}
+
+	born := time.Now()
+	m := &pooled{born: born, lifetime: time.Hour + 3*time.Minute}
+	if m.expired(born.Add(time.Hour + time.Minute)) {
+		t.Fatal("expired before its own lifetime, at the pool's MaxConnLifetime")
+	}
+	if !m.expired(born.Add(time.Hour + 3*time.Minute)) {
+		t.Fatal("not expired at its own lifetime")
+	}
+
+	still := &Pool{config: PoolConfig{MaxConnLifetime: time.Hour}.withDefaults()}
+	if d := still.lifetime(); d != time.Hour {
+		t.Fatalf("no jitter: lifetime() = %v, want 1h", d)
+	}
+	if d := (&Pool{config: PoolConfig{MaxConnLifetime: -1, MaxConnLifetimeJitter: -time.Minute}.withDefaults()}).lifetime(); d != 0 {
+		t.Fatalf("no lifetime limit: lifetime() = %v, want 0", d)
+	}
+	if (&pooled{born: born}).expired(born.Add(1000 * time.Hour)) {
+		t.Fatal("a connection with no lifetime limit expired")
+	}
+}

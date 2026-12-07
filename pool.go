@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math/rand/v2"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -69,11 +70,12 @@ type Pool struct {
 	leaks *leak.Tracker
 }
 
-// pooled is one of a Pool's connections, with when it was opened and when it
-// was last given back.
+// pooled is one of a Pool's connections, with when it was opened, how long
+// it may live, zero for no limit, and when it was last given back.
 type pooled struct {
 	conn     *Conn
 	born     time.Time
+	lifetime time.Duration
 	returned time.Time
 }
 
@@ -375,7 +377,25 @@ func (p *Pool) connect(ctx context.Context) (*pooled, error) {
 	p.stat.newConns.Add(1)
 	p.stat.inUse.Add(1)
 	now := time.Now()
-	return &pooled{conn: conn, born: now, returned: now}, nil
+	return &pooled{conn: conn, born: now, lifetime: p.lifetime(), returned: now}, nil
+}
+
+// lifetime is how long a connection opened now may live: MaxConnLifetime,
+// plus a random part of MaxConnLifetimeJitter. Zero is no limit.
+func (p *Pool) lifetime() time.Duration {
+	c := p.config
+	if c.MaxConnLifetime <= 0 {
+		return 0
+	}
+	if c.MaxConnLifetimeJitter <= 0 {
+		return c.MaxConnLifetime
+	}
+	return c.MaxConnLifetime + rand.N(c.MaxConnLifetimeJitter)
+}
+
+// expired reports whether m has lived out its lifetime at now.
+func (m *pooled) expired(now time.Time) bool {
+	return m.lifetime > 0 && now.Sub(m.born) >= m.lifetime
 }
 
 // afterConnect runs AfterConnect on a new connection, closing it if the hook
@@ -419,7 +439,7 @@ func (p *Pool) release(m *pooled) {
 // back what the last one left open and running ResetQuery.
 func (p *Pool) recyclable(m *pooled) bool {
 	c := m.conn
-	if c.IsClosed() || c.Busy() || (p.config.MaxConnLifetime > 0 && time.Since(m.born) >= p.config.MaxConnLifetime) {
+	if c.IsClosed() || c.Busy() || m.expired(time.Now()) {
 		return false
 	}
 	if c.TxStatus() == 'I' && p.config.ResetQuery == "" {
@@ -467,7 +487,7 @@ func closeConn(c *Conn) {
 // stale reports whether m has outlived the pool's limits at now.
 func (p *Pool) stale(m *pooled, now time.Time) bool {
 	c := p.config
-	if c.MaxConnLifetime > 0 && now.Sub(m.born) >= c.MaxConnLifetime {
+	if m.expired(now) {
 		p.stat.lifetimeDestroyed.Add(1)
 		return true
 	}
