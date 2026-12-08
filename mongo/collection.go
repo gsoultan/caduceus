@@ -7,6 +7,7 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -135,10 +136,29 @@ func (c *Collection) InsertMany(ctx context.Context, docs []any, opts ...InsertO
 	}
 	raws := make([][]byte, len(docs))
 	ids := make([]any, len(docs))
+	// The documents are encoded one after another into one buffer, each
+	// sliced off with no room to grow into the next, rather than each into
+	// a buffer of its own.
+	var arena []byte
 	for i, d := range docs {
-		raw, err := toDoc(d, false)
-		if err != nil {
-			return nil, err
+		var raw bson.Raw
+		switch r := d.(type) {
+		case nil:
+			return nil, ErrNilDocument
+		case bson.Raw:
+			raw = r
+		default:
+			start := len(arena)
+			var err error
+			if arena, err = bson.AppendDocument(arena, d); err != nil {
+				return nil, err
+			}
+			raw = bson.Raw(arena[start:len(arena):len(arena)])
+			if i == 0 && len(docs) > 1 {
+				// Room for the rest at the size of the first, rather
+				// than doubling the buffer on the way there.
+				arena = slices.Grow(arena, len(arena)*(len(docs)-1))
+			}
 		}
 		raw, id, err := ensureID(raw)
 		if err != nil {

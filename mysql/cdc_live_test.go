@@ -102,7 +102,7 @@ func TestLiveCDCSource(t *testing.T) {
 			if _, ok := got[0].After["small"].(uint64); !ok {
 				t.Errorf("TINYINT UNSIGNED is %T", got[0].After["small"])
 			}
-			if !strings.Contains(got[5].Statement, "COMMENT") || got[5].Table.Database != "app" {
+			if !strings.Contains(got[5].Statement, "COMMENT") || got[5].Table.Database != c.config.Database {
 				t.Errorf("DDL: %+v", got[5])
 			}
 			if gtid == strings.Contains(string(got[1].Position), ".0") {

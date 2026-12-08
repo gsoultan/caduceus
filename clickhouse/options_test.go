@@ -76,7 +76,7 @@ func TestQueryOptions(t *testing.T) {
 	c := fakeConn(nil)
 	c.netConn = capture
 	c.config = &Config{Settings: map[string]string{"max_threads": "2", "readonly": "1"}}
-	c.settings = encodeSettings(c.config.Settings)
+	c.settings = encodeSettings(c.config.Settings, false)
 	ctx := WithSettings(WithQueryID(context.Background(), "the-id"), map[string]string{"max_threads": "8"})
 	if err := c.sendQuery(ctx, "SELECT 1", nil); err != nil {
 		t.Fatal(err)
@@ -98,8 +98,23 @@ func TestQueryOptions(t *testing.T) {
 		t.Errorf("a plain context: %q", w)
 	}
 	// A user's own value of a setting the driver sends is the user's.
-	if b := encodeSettings(map[string]string{settingJSONQuote64: "1"}); bytes.Count(b, []byte(settingJSONQuote64)) != 1 {
+	if b := encodeSettings(map[string]string{settingJSONQuote64: "1"}, false); bytes.Count(b, []byte(settingJSONQuote64)) != 1 {
 		t.Errorf("%q", b)
+	}
+}
+
+// A Batch's INSERT goes with async_insert off, not flagged important, unless
+// the user set it; no other statement carries it.
+func TestBatchSettingsTurnOffAsyncInsert(t *testing.T) {
+	if b := encodeSettings(nil, false); bytes.Contains(b, []byte(settingAsyncInsert)) {
+		t.Errorf("a query: %q", b)
+	}
+	if b := encodeSettings(nil, true); !bytes.Contains(b, []byte(settingAsyncInsert+"\x00\x010")) {
+		t.Errorf("a batch: %q", b)
+	}
+	b := encodeSettings(map[string]string{settingAsyncInsert: "1"}, true)
+	if bytes.Count(b, []byte(settingAsyncInsert)) != 1 || !bytes.Contains(b, []byte(settingAsyncInsert+"\x01\x011")) {
+		t.Errorf("the user's own: %q", b)
 	}
 }
 

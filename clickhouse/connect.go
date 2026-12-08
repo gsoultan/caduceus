@@ -109,9 +109,9 @@ func connectTo(ctx context.Context, config *Config, a Address) (*Conn, error) {
 		pin:      -1,
 		wbuf:     make([]byte, 0, 4096),
 		maxBlock: config.maxBlockSize(),
-		settings: encodeSettings(config.Settings),
 		compress: config.Compress,
 	}
+	settings := config.Settings
 	if c.compress {
 		// The server compresses with the method this names, which the
 		// driver must be able to read.
@@ -121,9 +121,11 @@ func connectTo(ctx context.Context, config *Config, a Address) (*Conn, error) {
 			return nil, fmt.Errorf("clickhouse: %s=%s: the driver compresses with LZ4", settingCompression, method)
 		}
 		if !ok {
-			c.settings = encodeSettings(merged(config.Settings, map[string]string{settingCompression: "LZ4"}))
+			settings = merged(config.Settings, map[string]string{settingCompression: "LZ4"})
 		}
 	}
+	c.settings = encodeSettings(settings, false)
+	c.batchSettings = encodeSettings(settings, true)
 	if err := c.watcher.start(ctx, raw); err != nil {
 		_ = raw.Close()
 		return nil, err

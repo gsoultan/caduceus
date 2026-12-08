@@ -121,7 +121,9 @@ func (c *Conn) readProfileInfo() error {
 }
 
 // countInserted adds the InsertedRows of a block of profile events to the
-// progress, the only report of the rows an INSERT of blocks wrote.
+// progress, the only report of the rows an INSERT of blocks wrote, and
+// AsyncInsertQuery, which says the server took the INSERT as an asynchronous
+// insert and will report no rows for it.
 func (c *Conn) countInserted(b *block) {
 	name, value := -1, -1
 	for i, col := range b.columns {
@@ -137,12 +139,21 @@ func (c *Conn) countInserted(b *block) {
 	}
 	var key sql.RawBytes
 	for i := range b.rows {
-		if scanInto(b.decoders[name], b.data, i, &key) != nil || string(key) != "InsertedRows" {
+		if scanInto(b.decoders[name], b.data, i, &key) != nil {
+			continue
+		}
+		var counter *uint64
+		switch string(key) {
+		case "InsertedRows":
+			counter = &c.progress.InsertedRows
+		case "AsyncInsertQuery":
+			counter = &c.progress.AsyncInserts
+		default:
 			continue
 		}
 		var n int64
 		if scanInto(b.decoders[value], b.data, i, &n) == nil && n > 0 {
-			c.progress.InsertedRows += uint64(n)
+			*counter += uint64(n)
 		}
 	}
 }

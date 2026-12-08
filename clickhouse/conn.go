@@ -44,6 +44,9 @@ type Conn struct {
 	location *time.Location
 	maxBlock int
 	settings []byte
+	// batchSettings are settings for a Batch's INSERT: settings with
+	// async_insert off, unless the configuration sets it.
+	batchSettings []byte
 	// preamble and postamble are what every Query packet carries around
 	// its settings, encoded once.
 	preamble, postamble []byte

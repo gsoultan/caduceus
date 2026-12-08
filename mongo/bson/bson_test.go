@@ -240,6 +240,9 @@ func FuzzUnmarshal(f *testing.F) {
 	seed, _ := Marshal(D{{"a", "b"}, {"c", A{int32(1), D{{"x", 1.5}}}}, {"r", Regex{"a", "i"}}, {"w", CodeWithScope{"x", D{}}}})
 	f.Add(seed)
 	f.Add([]byte{5, 0, 0, 0, 0})
+	typed, _ := Marshal(D{{"a", "x"}, {"n", A{int64(1), int32(2)}}, {"s", A{D{{"a", "y"}, {"g", A{A{int32(1)}}}}}},
+		{"p", D{{"m", D{{"k", 1.5}}}}}, {"f", A{"u", "v"}}, {"t", DateTime(0)}, {"id", NewObjectID()}, {"extra", true}})
+	f.Add(typed)
 	f.Fuzz(func(t *testing.T, b []byte) {
 		var d D
 		errD := Unmarshal(b, &d)
@@ -257,5 +260,25 @@ func FuzzUnmarshal(f *testing.F) {
 		_ = Raw(b).String()
 		var m map[string]any
 		_ = Unmarshal(b, &m)
+		// Into typed fields, slices, nested structs, maps and arrays, decoded
+		// twice into the same value.
+		var o fuzzTarget
+		_ = Unmarshal(b, &o)
+		_ = Unmarshal(b, &o)
+		_ = Raw(b).Lookup("a", "0")
 	})
+}
+
+type fuzzTarget struct {
+	A    string             `bson:"a"`
+	C    []any              `bson:"c"`
+	N    []int64            `bson:"n"`
+	S    []fuzzTarget       `bson:"s"`
+	P    *fuzzTarget        `bson:"p"`
+	M    map[string]float64 `bson:"m"`
+	G    [][]int32          `bson:"g"`
+	F    [2]string          `bson:"f"`
+	T    time.Time          `bson:"t"`
+	ID   ObjectID           `bson:"id"`
+	Rest map[string]any     `bson:",inline"`
 }

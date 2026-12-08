@@ -9,6 +9,7 @@ import (
 	"math"
 	"reflect"
 	"strconv"
+	"sync"
 	"time"
 )
 
@@ -70,32 +71,95 @@ func unmarshalValue(val RawValue, v any) error {
 		return ErrNilPointer
 	}
 	d := decoder{}
-	return d.into(rv.Elem(), val, docAsD, "", 0)
+	return d.into(rv.Elem(), val, docAsD, noKey, 0)
 }
 
 type decoder struct{}
 
-func (d *decoder) into(dst reflect.Value, val RawValue, mode docMode, key string, depth int) error {
+// keyPath names the value being decoded, for an error: a field's name, and
+// for an element of an array the element's index after it, as "tags.2". It
+// is passed by value and built into a string only when an error needs it, so
+// that decoding allocates nothing for it.
+type keyPath struct {
+	name  []byte // aliases the document
+	index int    // the element's index, or -1 for the field itself
+}
+
+var noKey = keyPath{index: -1}
+
+func (k keyPath) String() string {
+	if k.index < 0 {
+		return string(k.name)
+	}
+	return string(k.name) + "." + strconv.Itoa(k.index)
+}
+
+// fieldPath is the path of the field named name.
+func fieldPath(name []byte) keyPath { return keyPath{name: name, index: -1} }
+
+// elementPath is the path of element i of the array at key.
+func elementPath(key keyPath, i int) keyPath {
+	if key.index >= 0 {
+		// An array in an array, rare enough to spell out.
+		return keyPath{name: []byte(key.String()), index: i}
+	}
+	return keyPath{name: key.name, index: i}
+}
+
+// fail is the error for a value that cannot be decoded into dst.
+func (d *decoder) fail(dst reflect.Value, val RawValue, key keyPath, err error) error {
+	return &DecodeError{Key: key.String(), Type: val.Type, GoType: dst.Type(), Err: err}
+}
+
+// hooks records which of the unmarshaling interfaces a type's pointer has.
+type hooks uint8
+
+const (
+	hookValueUnmarshaler hooks = 1 << iota
+	hookUnmarshaler
+)
+
+var hookCache sync.Map // reflect.Type → hooks
+
+// hooksOf reports which of ValueUnmarshaler and Unmarshaler *t implements.
+// A predeclared or unnamed type other than a struct has no methods, and is
+// answered without a lookup.
+func hooksOf(t reflect.Type) hooks {
+	if t.PkgPath() == "" && t.Kind() != reflect.Struct {
+		return 0
+	}
+	if h, ok := hookCache.Load(t); ok {
+		return h.(hooks)
+	}
+	var h hooks
+	p := reflect.PointerTo(t)
+	if p.Implements(typeValueUnmarshaler) {
+		h |= hookValueUnmarshaler
+	}
+	if p.Implements(typeUnmarshaler) {
+		h |= hookUnmarshaler
+	}
+	hookCache.Store(t, h)
+	return h
+}
+
+func (d *decoder) into(dst reflect.Value, val RawValue, mode docMode, key keyPath, depth int) error {
 	if depth > maxDepth {
 		return corrupt("nested more than %d deep", maxDepth)
 	}
-	fail := func(err error) error {
-		return &DecodeError{Key: key, Type: val.Type, GoType: dst.Type(), Err: err}
-	}
 	t := dst.Type()
 	if dst.CanAddr() {
-		if p := dst.Addr(); p.Type().Implements(typeValueUnmarshaler) {
-			return p.Interface().(ValueUnmarshaler).UnmarshalBSONValue(val.Type, val.Data)
-		}
-		if p := dst.Addr(); p.Type().Implements(typeUnmarshaler) {
+		if h := hooksOf(t); h&hookValueUnmarshaler != 0 {
+			return dst.Addr().Interface().(ValueUnmarshaler).UnmarshalBSONValue(val.Type, val.Data)
+		} else if h&hookUnmarshaler != 0 {
 			if val.Type == TypeNull {
 				dst.SetZero()
 				return nil
 			}
 			if val.Type != TypeDocument {
-				return fail(nil)
+				return d.fail(dst, val, key, nil)
 			}
-			return p.Interface().(Unmarshaler).UnmarshalBSON(val.Data)
+			return dst.Addr().Interface().(Unmarshaler).UnmarshalBSON(val.Data)
 		}
 	}
 	switch t {
@@ -108,7 +172,7 @@ func (d *decoder) into(dst reflect.Value, val RawValue, mode docMode, key string
 			return nil
 		}
 		if val.Type != TypeDocument && val.Type != TypeArray {
-			return fail(nil)
+			return d.fail(dst, val, key, nil)
 		}
 		dst.SetBytes(append([]byte(nil), val.Data...))
 		return nil
@@ -116,14 +180,14 @@ func (d *decoder) into(dst reflect.Value, val RawValue, mode docMode, key string
 		switch val.Type {
 		case TypeDateTime:
 			tm, _ := val.Time()
-			dst.Set(reflect.ValueOf(tm))
+			setTime(dst, tm)
 		case TypeTimestamp:
 			ts, _ := val.Timestamp()
-			dst.Set(reflect.ValueOf(time.Unix(int64(ts.T), 0).UTC()))
+			setTime(dst, time.Unix(int64(ts.T), 0).UTC())
 		case TypeNull:
 			dst.SetZero()
 		default:
-			return fail(nil)
+			return d.fail(dst, val, key, nil)
 		}
 		return nil
 	case typeObjectID:
@@ -133,34 +197,38 @@ func (d *decoder) into(dst reflect.Value, val RawValue, mode docMode, key string
 				dst.SetZero()
 				return nil
 			}
-			return fail(nil)
+			return d.fail(dst, val, key, nil)
 		}
-		dst.Set(reflect.ValueOf(id))
+		if dst.CanAddr() {
+			*(*ObjectID)(dst.Addr().UnsafePointer()) = id
+		} else {
+			dst.Set(reflect.ValueOf(id))
+		}
 		return nil
 	case typeDecimal:
 		dec, ok := val.Decimal128()
 		if !ok {
-			return d.nullOr(dst, val, fail)
+			return d.nullOr(dst, val, key)
 		}
 		dst.Set(reflect.ValueOf(dec))
 		return nil
 	case typeTimestamp:
 		ts, ok := val.Timestamp()
 		if !ok {
-			return d.nullOr(dst, val, fail)
+			return d.nullOr(dst, val, key)
 		}
 		dst.Set(reflect.ValueOf(ts))
 		return nil
 	case typeDateTime:
 		if val.Type != TypeDateTime {
-			return d.nullOr(dst, val, fail)
+			return d.nullOr(dst, val, key)
 		}
 		dst.SetInt(int64(binary.LittleEndian.Uint64(val.Data)))
 		return nil
 	case typeBinary:
 		sub, data, ok := val.Binary()
 		if !ok {
-			return d.nullOr(dst, val, fail)
+			return d.nullOr(dst, val, key)
 		}
 		dst.Set(reflect.ValueOf(Binary{Subtype: sub, Data: append([]byte(nil), data...)}))
 		return nil
@@ -171,7 +239,7 @@ func (d *decoder) into(dst reflect.Value, val RawValue, mode docMode, key string
 		}
 		xv := reflect.ValueOf(x)
 		if !xv.IsValid() || !xv.Type().AssignableTo(t) {
-			return d.nullOr(dst, val, fail)
+			return d.nullOr(dst, val, key)
 		}
 		dst.Set(xv)
 		return nil
@@ -183,7 +251,7 @@ func (d *decoder) into(dst reflect.Value, val RawValue, mode docMode, key string
 			return nil
 		}
 		if t.NumMethod() != 0 {
-			return fail(errors.New("non-empty interface"))
+			return d.fail(dst, val, key, errors.New("non-empty interface"))
 		}
 		x, err := decodeValue(val, mode, depth)
 		if err != nil {
@@ -210,7 +278,7 @@ func (d *decoder) into(dst reflect.Value, val RawValue, mode docMode, key string
 			dst.SetBool(val.Data[0] != 0)
 			return nil
 		}
-		return d.nullOr(dst, val, fail)
+		return d.nullOr(dst, val, key)
 	case reflect.Int, reflect.Int8, reflect.Int16, reflect.Int32, reflect.Int64:
 		i, ok := val.Int()
 		if !ok {
@@ -219,20 +287,20 @@ func (d *decoder) into(dst reflect.Value, val RawValue, mode docMode, key string
 			}
 		}
 		if !ok {
-			return d.nullOr(dst, val, fail)
+			return d.nullOr(dst, val, key)
 		}
 		if dst.OverflowInt(i) {
-			return fail(fmt.Errorf("%d overflows", i))
+			return d.fail(dst, val, key, fmt.Errorf("%d overflows", i))
 		}
 		dst.SetInt(i)
 		return nil
 	case reflect.Uint, reflect.Uint8, reflect.Uint16, reflect.Uint32, reflect.Uint64, reflect.Uintptr:
 		i, ok := val.Int()
 		if !ok {
-			return d.nullOr(dst, val, fail)
+			return d.nullOr(dst, val, key)
 		}
 		if i < 0 || dst.OverflowUint(uint64(i)) {
-			return fail(fmt.Errorf("%d overflows", i))
+			return d.fail(dst, val, key, fmt.Errorf("%d overflows", i))
 		}
 		dst.SetUint(uint64(i))
 		return nil
@@ -242,7 +310,7 @@ func (d *decoder) into(dst reflect.Value, val RawValue, mode docMode, key string
 			if dec, isDec := val.Decimal128(); isDec {
 				parsed, err := strconv.ParseFloat(dec.String(), 64)
 				if err != nil && !dec.IsNaN() {
-					return fail(err)
+					return d.fail(dst, val, key, err)
 				}
 				f, ok = parsed, true
 				if dec.IsNaN() {
@@ -251,10 +319,10 @@ func (d *decoder) into(dst reflect.Value, val RawValue, mode docMode, key string
 			}
 		}
 		if !ok {
-			return d.nullOr(dst, val, fail)
+			return d.nullOr(dst, val, key)
 		}
 		if t.Kind() == reflect.Float32 && dst.OverflowFloat(f) {
-			return fail(fmt.Errorf("%g overflows", f))
+			return d.fail(dst, val, key, fmt.Errorf("%g overflows", f))
 		}
 		dst.SetFloat(f)
 		return nil
@@ -271,7 +339,7 @@ func (d *decoder) into(dst reflect.Value, val RawValue, mode docMode, key string
 			dst.SetString(dec.String())
 			return nil
 		}
-		return d.nullOr(dst, val, fail)
+		return d.nullOr(dst, val, key)
 	case reflect.Slice:
 		if val.Type == TypeNull || val.Type == TypeUndefined {
 			dst.SetZero()
@@ -286,41 +354,58 @@ func (d *decoder) into(dst reflect.Value, val RawValue, mode docMode, key string
 			return d.docInto(dst, val, docAsD, depth)
 		}
 		if val.Type != TypeArray {
-			return fail(nil)
+			return d.fail(dst, val, key, nil)
 		}
-		var elems []RawValue
-		if err := Raw(val.Data).each(func(_ string, v RawValue) error {
-			elems = append(elems, v)
-			return nil
-		}); err != nil {
+		n, err := Raw(val.Data).count()
+		if err != nil {
 			return err
 		}
-		s := reflect.MakeSlice(t, len(elems), len(elems))
-		for i, el := range elems {
-			if err := d.into(s.Index(i), el, mode, key+"."+strconv.Itoa(i), depth+1); err != nil {
-				return err
-			}
+		// Into a fresh array, never one the destination already has, which
+		// a caller decoding into the same value again may still hold; grown
+		// in place, which costs one allocation where MakeSlice costs two.
+		if n == 0 {
+			// Empty, not nil, so that it encodes again as an array.
+			dst.Set(reflect.MakeSlice(t, 0, 0))
+			return nil
 		}
-		dst.Set(s)
+		s := dst
+		if !s.CanAddr() {
+			s = reflect.New(t).Elem()
+		}
+		s.SetZero()
+		s.Grow(n)
+		s.SetLen(n)
+		i := 0
+		err = Raw(val.Data).eachBytes(func(_ []byte, v RawValue) error {
+			err := d.into(s.Index(i), v, mode, elementPath(key, i), depth+1)
+			i++
+			return err
+		})
+		if err != nil {
+			return err
+		}
+		if s != dst {
+			dst.Set(s)
+		}
 		return nil
 	case reflect.Array:
 		if t.Elem().Kind() == reflect.Uint8 && val.Type == TypeBinary {
 			_, data, _ := val.Binary()
 			if len(data) != t.Len() {
-				return fail(fmt.Errorf("%d bytes", len(data)))
+				return d.fail(dst, val, key, fmt.Errorf("%d bytes", len(data)))
 			}
 			reflect.Copy(dst, reflect.ValueOf(data))
 			return nil
 		}
 		if val.Type != TypeArray {
-			return d.nullOr(dst, val, fail)
+			return d.nullOr(dst, val, key)
 		}
 		i := 0
-		return Raw(val.Data).each(func(_ string, v RawValue) error {
+		return Raw(val.Data).eachBytes(func(_ []byte, v RawValue) error {
 			if i >= t.Len() {
-				return fail(errors.New("too many elements"))
+				return d.fail(dst, val, key, errors.New("too many elements"))
 			}
-			err := d.into(dst.Index(i), v, mode, key+"."+strconv.Itoa(i), depth+1)
+			err := d.into(dst.Index(i), v, mode, elementPath(key, i), depth+1)
 			i++
 			return err
 		})
@@ -330,10 +415,10 @@ func (d *decoder) into(dst reflect.Value, val RawValue, mode docMode, key string
 			return nil
 		}
 		if val.Type != TypeDocument {
-			return fail(nil)
+			return d.fail(dst, val, key, nil)
 		}
 		if t.Key().Kind() != reflect.String {
-			return fail(errors.New("map keys must be strings"))
+			return d.fail(dst, val, key, errors.New("map keys must be strings"))
 		}
 		return d.docInto(dst, val, docAsM, depth)
 	case reflect.Struct:
@@ -342,19 +427,28 @@ func (d *decoder) into(dst reflect.Value, val RawValue, mode docMode, key string
 			return nil
 		}
 		if val.Type != TypeDocument {
-			return fail(nil)
+			return d.fail(dst, val, key, nil)
 		}
 		return d.structInto(dst, val, depth)
 	}
-	return fail(nil)
+	return d.fail(dst, val, key, nil)
 }
 
-func (d *decoder) nullOr(dst reflect.Value, val RawValue, fail func(error) error) error {
+func (d *decoder) nullOr(dst reflect.Value, val RawValue, key keyPath) error {
 	if val.Type == TypeNull || val.Type == TypeUndefined {
 		dst.SetZero()
 		return nil
 	}
-	return fail(nil)
+	return d.fail(dst, val, key, nil)
+}
+
+// setTime sets dst, a time.Time, without boxing tm when dst is addressable.
+func setTime(dst reflect.Value, tm time.Time) {
+	if dst.CanAddr() {
+		*(*time.Time)(dst.Addr().UnsafePointer()) = tm
+		return
+	}
+	dst.Set(reflect.ValueOf(tm))
 }
 
 func (d *decoder) docInto(dst reflect.Value, val RawValue, mode docMode, depth int) error {
@@ -363,30 +457,38 @@ func (d *decoder) docInto(dst reflect.Value, val RawValue, mode docMode, depth i
 		if dst.IsNil() {
 			dst.Set(reflect.MakeMap(t))
 		}
-		elem := t.Elem()
-		return Raw(val.Data).each(func(k string, v RawValue) error {
-			ev := reflect.New(elem).Elem()
-			if err := d.into(ev, v, mode, k, depth+1); err != nil {
+		// One element and one key serve every entry: SetMapIndex copies
+		// them into the map.
+		ev := reflect.New(t.Elem()).Elem()
+		kv := reflect.New(t.Key()).Elem()
+		return Raw(val.Data).eachBytes(func(k []byte, v RawValue) error {
+			ev.SetZero()
+			if err := d.into(ev, v, mode, fieldPath(k), depth+1); err != nil {
 				return err
 			}
-			dst.SetMapIndex(reflect.ValueOf(k).Convert(t.Key()), ev)
+			kv.SetString(string(k))
+			dst.SetMapIndex(kv, ev)
 			return nil
 		})
 	}
 	// A slice of E.
-	out := reflect.MakeSlice(t, 0, 8)
-	err := Raw(val.Data).each(func(k string, v RawValue) error {
+	n, err := Raw(val.Data).count()
+	if err != nil {
+		return err
+	}
+	out := make(D, 0, n)
+	err = Raw(val.Data).each(func(k string, v RawValue) error {
 		x, err := decodeValue(v, mode, depth+1)
 		if err != nil {
 			return err
 		}
-		out = reflect.Append(out, reflect.ValueOf(E{Key: k, Value: x}))
+		out = append(out, E{Key: k, Value: x})
 		return nil
 	})
 	if err != nil {
 		return err
 	}
-	dst.Set(out)
+	dst.Set(reflect.ValueOf(out).Convert(t))
 	return nil
 }
 
@@ -395,8 +497,8 @@ func (d *decoder) structInto(dst reflect.Value, val RawValue, depth int) error {
 	if err != nil {
 		return err
 	}
-	return Raw(val.Data).each(func(k string, v RawValue) error {
-		i, ok := info.byName[k]
+	return Raw(val.Data).eachBytes(func(k []byte, v RawValue) error {
+		i, ok := info.byName[string(k)]
 		if !ok {
 			if info.inlineMap == nil {
 				return nil
@@ -406,15 +508,14 @@ func (d *decoder) structInto(dst reflect.Value, val RawValue, depth int) error {
 				m.Set(reflect.MakeMap(m.Type()))
 			}
 			ev := reflect.New(m.Type().Elem()).Elem()
-			if err := d.into(ev, v, docAsM, k, depth+1); err != nil {
+			if err := d.into(ev, v, docAsM, fieldPath(k), depth+1); err != nil {
 				return err
 			}
-			m.SetMapIndex(reflect.ValueOf(k).Convert(m.Type().Key()), ev)
+			m.SetMapIndex(reflect.ValueOf(string(k)).Convert(m.Type().Key()), ev)
 			return nil
 		}
-		f := info.fields[i]
-		fv := allocField(dst, f.index)
-		return d.into(fv, v, docAsD, k, depth+1)
+		fv := allocField(dst, info.fields[i].index)
+		return d.into(fv, v, docAsD, fieldPath(k), depth+1)
 	})
 }
 
@@ -446,8 +547,12 @@ func decodeValue(v RawValue, mode docMode, depth int) (any, error) {
 		s, _ := v.StringValue()
 		return s, nil
 	case TypeDocument:
+		n, err := Raw(v.Data).count()
+		if err != nil {
+			return nil, err
+		}
 		if mode == docAsM {
-			m := M{}
+			m := make(M, n)
 			err := Raw(v.Data).each(func(k string, ev RawValue) error {
 				x, err := decodeValue(ev, mode, depth+1)
 				m[k] = x
@@ -455,16 +560,20 @@ func decodeValue(v RawValue, mode docMode, depth int) (any, error) {
 			})
 			return m, err
 		}
-		doc := D{}
-		err := Raw(v.Data).each(func(k string, ev RawValue) error {
+		doc := make(D, 0, n)
+		err = Raw(v.Data).each(func(k string, ev RawValue) error {
 			x, err := decodeValue(ev, mode, depth+1)
 			doc = append(doc, E{Key: k, Value: x})
 			return err
 		})
 		return doc, err
 	case TypeArray:
-		a := A{}
-		err := Raw(v.Data).each(func(_ string, ev RawValue) error {
+		n, err := Raw(v.Data).count()
+		if err != nil {
+			return nil, err
+		}
+		a := make(A, 0, n)
+		err = Raw(v.Data).eachBytes(func(_ []byte, ev RawValue) error {
 			x, err := decodeValue(ev, mode, depth+1)
 			a = append(a, x)
 			return err
