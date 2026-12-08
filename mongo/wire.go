@@ -145,6 +145,11 @@ func parseReply(msg []byte, maxSize int) (*reply, error) {
 		case compressorNoop:
 			body = body[9:]
 		case compressorZlib:
+			// Deflate grows at most 1032 times as it inflates: a claim past
+			// that is false, and would allocate up to maxSize for nothing.
+			if uint64(size) > 1032*uint64(len(body)-9)+64 {
+				return nil, fmt.Errorf("%w: uncompressed size %d from %d bytes", ErrProtocol, size, len(body)-9)
+			}
 			zr, err := zlib.NewReader(bytes.NewReader(body[9:]))
 			if err != nil {
 				return nil, fmt.Errorf("%w: zlib: %w", ErrProtocol, err)

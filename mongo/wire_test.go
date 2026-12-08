@@ -4,7 +4,9 @@ package mongo
 
 import (
 	"bytes"
+	"encoding/binary"
 	"errors"
+	"runtime"
 	"testing"
 
 	"github.com/gsoultan/caduceus/mongo/bson"
@@ -75,4 +77,28 @@ func FuzzReadReply(f *testing.F) {
 		_ = commandError(rep.body)
 		_ = parseDescription("h:1", rep.body, 0)
 	})
+}
+
+// TestCompressedSizeClaim reads an OP_COMPRESSED message of a few bytes
+// that claims to inflate to the largest message allowed. Deflate cannot
+// grow that much, so it is refused before the claim is allocated.
+func TestCompressedSizeClaim(t *testing.T) {
+	const max = 48 << 20
+	msg := make([]byte, headerLen, headerLen+9+16)
+	binary.LittleEndian.PutUint32(msg[12:], uint32(opCompressed))
+	msg = binary.LittleEndian.AppendUint32(msg, uint32(opMsg))
+	msg = binary.LittleEndian.AppendUint32(msg, max)
+	msg = append(msg, compressorZlib)
+	msg = append(msg, 0x78, 0x9c, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14)
+	binary.LittleEndian.PutUint32(msg, uint32(len(msg)))
+	var before, after runtime.MemStats
+	runtime.ReadMemStats(&before)
+	_, err := parseReply(msg, max)
+	runtime.ReadMemStats(&after)
+	if !errors.Is(err, ErrProtocol) {
+		t.Fatalf("parseReply = %v", err)
+	}
+	if n := after.TotalAlloc - before.TotalAlloc; n > 1<<20 {
+		t.Fatalf("a %d-byte message allocated %d bytes", len(msg), n)
+	}
 }
