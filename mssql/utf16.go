@@ -16,14 +16,53 @@ func decodeUTF16(b []byte) string {
 	if n == 0 {
 		return ""
 	}
-	out := make([]byte, 0, n)
-	for i := 0; i < n; i++ {
+	b = b[:2*n]
+	out := make([]byte, n)
+	// Four code units at a time: a word with no bit above 0x7f in any unit
+	// is four ASCII characters.
+	i := 0
+	for ; i+4 <= n; i += 4 {
+		v := binary.LittleEndian.Uint64(b[2*i:])
+		if v&0xff80ff80ff80ff80 != 0 {
+			return decodeUTF16Slow(out[:i], b[2*i:])
+		}
+		o := out[i : i+4 : i+4]
+		o[0], o[1], o[2], o[3] = byte(v), byte(v>>16), byte(v>>32), byte(v>>48)
+	}
+	for ; i < n; i++ {
 		u := binary.LittleEndian.Uint16(b[2*i:])
 		if u >= 0x80 {
-			return string(appendUTF16(out, b[2*i:]))
+			return decodeUTF16Slow(out[:i], b[2*i:])
 		}
-		out = append(out, byte(u))
+		out[i] = byte(u)
 	}
+	return unsafe.String(unsafe.SliceData(out), n)
+}
+
+// decodeUTF16Slow decodes b, which is not all ASCII, after the ASCII prefix
+// already narrowed into ascii. It allocates the result once, at the size it
+// comes to.
+func decodeUTF16Slow(ascii, b []byte) string {
+	size := len(ascii)
+	for i := 0; i+1 < len(b); i += 2 {
+		u := rune(binary.LittleEndian.Uint16(b[i:]))
+		switch {
+		case u < 0x80:
+			size++
+		case u < 0x800:
+			size += 2
+		case utf16.IsSurrogate(u) && i+3 < len(b):
+			if r := utf16.DecodeRune(u, rune(binary.LittleEndian.Uint16(b[i+2:]))); r != utf8.RuneError {
+				size += 4
+				i += 2
+				continue
+			}
+			size += 3
+		default:
+			size += 3
+		}
+	}
+	out := appendUTF16(append(make([]byte, 0, size), ascii...), b)
 	return unsafe.String(unsafe.SliceData(out), len(out))
 }
 

@@ -16,9 +16,9 @@ func parseDateTime(b []byte, loc *time.Location) (time.Time, error) {
 	if len(b) < 10 || b[4] != '-' || b[7] != '-' {
 		return time.Time{}, errTemporal
 	}
-	year, ok1 := digits(b[0:4])
-	month, ok2 := digits(b[5:7])
-	day, ok3 := digits(b[8:10])
+	year, ok1 := digits4(b[0], b[1], b[2], b[3])
+	month, ok2 := digits2(b[5], b[6])
+	day, ok3 := digits2(b[8], b[9])
 	if !ok1 || !ok2 || !ok3 {
 		return time.Time{}, errTemporal
 	}
@@ -28,9 +28,9 @@ func parseDateTime(b []byte, loc *time.Location) (time.Time, error) {
 			return time.Time{}, errTemporal
 		}
 		var ok4, ok5, ok6 bool
-		hour, ok4 = digits(b[11:13])
-		minute, ok5 = digits(b[14:16])
-		sec, ok6 = digits(b[17:19])
+		hour, ok4 = digits2(b[11], b[12])
+		minute, ok5 = digits2(b[14], b[15])
+		sec, ok6 = digits2(b[17], b[18])
 		if !ok4 || !ok5 || !ok6 {
 			return time.Time{}, errTemporal
 		}
@@ -42,13 +42,25 @@ func parseDateTime(b []byte, loc *time.Location) (time.Time, error) {
 	return makeTime(year, month, day, hour, minute, sec, nsec, loc), nil
 }
 
+// digits2 and digits4 read two and four decimal digits. A byte below '0'
+// wraps past 9 when '0' is taken from it, so one comparison checks each.
+func digits2(a, b byte) (int, bool) {
+	a, b = a-'0', b-'0'
+	return int(a)*10 + int(b), a <= 9 && b <= 9
+}
+
+func digits4(a, b, c, d byte) (int, bool) {
+	a, b, c, d = a-'0', b-'0', c-'0', d-'0'
+	return int(a)*1000 + int(b)*100 + int(c)*10 + int(d), a <= 9 && b <= 9 && c <= 9 && d <= 9
+}
+
 // makeTime is time.Date, without its normalising, for the usual zone, UTC. An
 // all-zero date is the zero time.Time.
 func makeTime(year, month, day, hour, minute, sec, nsec int, loc *time.Location) time.Time {
 	if year == 0 && month == 0 && day == 0 {
 		return time.Time{}
 	}
-	if loc != time.UTC || month < 1 || month > 12 || day < 1 || day > 31 || hour > 23 || minute > 59 || sec > 59 {
+	if loc != time.UTC || year < 0 || month < 1 || month > 12 || day < 1 || day > 31 || hour > 23 || minute > 59 || sec > 59 {
 		return time.Date(year, time.Month(month), day, hour, minute, sec, nsec, loc)
 	}
 	secs := daysFromCivil(year, month, day)*86400 + int64(hour*3600+minute*60+sec)
@@ -56,26 +68,25 @@ func makeTime(year, month, day, hour, minute, sec, nsec int, loc *time.Location)
 }
 
 // daysFromCivil is the number of days from 1970-01-01 to a date of the
-// proleptic Gregorian calendar, by Howard Hinnant's algorithm.
+// proleptic Gregorian calendar, by Howard Hinnant's algorithm. The year is
+// not negative, as no year MySQL sends is, and the month is 1 to 12; that
+// lets it run in unsigned arithmetic, whose division by a constant is a
+// multiplication, with the year moved on 400 years, a whole number of eras,
+// so that January and February of year 0 stay above zero.
 func daysFromCivil(year, month, day int) int64 {
-	y := int64(year)
-	if month <= 2 {
+	y := uint32(year) + 400
+	m := uint32(month)
+	if m <= 2 {
 		y--
+		m += 9
+	} else {
+		m -= 3
 	}
 	era := y / 400
-	if y < 0 && y%400 != 0 {
-		era--
-	}
 	yoe := y - era*400
-	m := int64(month)
-	var doy int64
-	if m > 2 {
-		doy = (153*(m-3)+2)/5 + int64(day) - 1
-	} else {
-		doy = (153*(m+9)+2)/5 + int64(day) - 1
-	}
+	doy := (153*m+2)/5 + uint32(day) - 1
 	doe := yoe*365 + yoe/4 - yoe/100 + doy
-	return era*146097 + doe - 719468
+	return int64(era)*146097 + int64(doe) - 719468 - 146097
 }
 
 // fraction reads ".ffffff", or nothing, as nanoseconds.
@@ -90,11 +101,11 @@ func fraction(b []byte) (int, error) {
 	if !ok {
 		return 0, errTemporal
 	}
-	for range 10 - len(b) {
-		n *= 10
-	}
-	return n, nil
+	return n * fractionScale[len(b)-1], nil
 }
+
+// fractionScale[n] turns n digits of a fraction of a second into nanoseconds.
+var fractionScale = [10]int{1e9, 1e8, 1e7, 1e6, 1e5, 1e4, 1e3, 1e2, 1e1, 1}
 
 func digits(b []byte) (int, bool) {
 	n := 0
