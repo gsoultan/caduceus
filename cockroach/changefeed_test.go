@@ -29,6 +29,13 @@ func TestHLC(t *testing.T) {
 func TestQuoteName(t *testing.T) {
 	for in, want := range map[string]string{
 		"t": "t", "public.t": "public.t", "Mixed": `"Mixed"`, `"Q".t`: `"Q".t`, "db.public.my-t": `db.public."my-t"`,
+		`"a.b".t`: `"a.b".t`, `"say ""hi"""`: `"say ""hi"""`,
+		// A quote that does not make one whole name is quoted itself, so
+		// that it cannot end the name and run on as SQL.
+		`"x"]; DROP TABLE y; --`: `"""x""]; DROP TABLE y; --"`,
+		`"x" WITH resolved`:      `"""x"" WITH resolved"`,
+		`"open`:                  `"""open"`,
+		`public."t"x`:            `public."""t""x"`,
 	} {
 		if got := quoteName(in); got != want {
 			t.Errorf("%s: %s", in, got)
