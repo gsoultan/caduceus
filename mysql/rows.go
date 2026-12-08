@@ -104,21 +104,39 @@ func (r *Rows) parseBinary(p []byte) bool {
 		return false
 	}
 	nulls := p[1 : 1+nullBytes]
-	p = p[1+nullBytes:]
-	for i := range r.values {
-		bit := i + 2
-		if nulls[bit/8]&(1<<(bit%8)) != 0 {
-			r.values[i] = nil
+	off := 1 + nullBytes
+	values := r.values
+	columns := r.columns[:len(values)]
+	for i := range values {
+		bit := uint(i) + 2
+		if nulls[bit>>3]&(1<<(bit&7)) != 0 {
+			values[i] = nil
 			continue
 		}
-		v, n, ok := binaryValue(r.columns[i].Type, p)
+		typ := columns[i].Type
+		if size := int(binaryFixedSize[typ]); size != 0 {
+			if len(p)-off < size {
+				return false
+			}
+			values[i] = p[off : off+size : off+size]
+			off += size
+			continue
+		}
+		v, n, ok := binaryValue(typ, p[off:])
 		if !ok {
 			return false
 		}
-		r.values[i] = v
-		p = p[n:]
+		values[i] = v
+		off += n
 	}
 	return true
+}
+
+// binaryFixedSize is the size of a value of each type the binary protocol
+// sends at a fixed size, and zero for the others; binaryValue has the same.
+var binaryFixedSize = [256]uint8{
+	typeTiny: 1, typeShort: 2, typeYear: 2, typeLong: 4, typeInt24: 4, typeFloat: 4,
+	typeLongLong: 8, typeDouble: 8,
 }
 
 // binaryValue splits one value of the binary protocol off the front of p.
