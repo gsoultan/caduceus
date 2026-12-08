@@ -2,8 +2,10 @@
 
 // Package redis is a client for Redis and Redis Stack over RESP3, or RESP2
 // for older servers, in pure Go, with no dependencies: the standard library
-// only. It covers commands of every kind through Do and Pipeline, a
-// connection pool, and Redis Stack's vector search.
+// only. It covers commands of every kind through Do, Pipeline and Batch,
+// auto-pipelined connections shared by every goroutine, a connection pool,
+// pub/sub, change data capture from streams and keyspace notifications as a
+// cdc.Source, and Redis Stack's vector search.
 //
 //	client, err := redis.Open(ctx, "redis://default:secret@localhost:6379/0")
 //	if err != nil {
