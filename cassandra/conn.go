@@ -262,6 +262,19 @@ func (c *conn) roundTripFlags(ctx context.Context, flags byte, opcode byte, body
 	defer c.inFlight.Add(-1)
 
 	if err := c.write(ctx, flags, stream, opcode, body); err != nil {
+		var notWritten errNotWritten
+		if errors.As(err, &notWritten) {
+			// The context ended before the request went out: the
+			// connection, which other requests share, is untouched.
+			c.mu.Lock()
+			_, ok := c.waiting[stream]
+			delete(c.waiting, stream)
+			c.mu.Unlock()
+			if ok {
+				c.streams <- stream
+			}
+			return frame{}, notWritten.err
+		}
 		c.close(err)
 		return frame{}, &connError{addr: c.addr, err: err}
 	}
@@ -302,13 +315,53 @@ func (c *conn) write(ctx context.Context, flags byte, stream int16, opcode byte,
 	}
 	c.wmu.Lock()
 	defer c.wmu.Unlock()
-	if d, ok := ctx.Deadline(); ok {
-		_ = c.netConn.SetWriteDeadline(d)
-		defer c.netConn.SetWriteDeadline(time.Time{})
+	if err := ctx.Err(); err != nil {
+		return errNotWritten{err}
 	}
-	_, err := c.netConn.Write(buf)
+	d, hasDeadline := ctx.Deadline()
+	if hasDeadline {
+		_ = c.netConn.SetWriteDeadline(d)
+	}
+	var (
+		stop        func() bool
+		interrupted chan struct{}
+	)
+	if ctx.Done() != nil {
+		// A node that stops reading fills the socket's buffer, and a write
+		// then blocks, holding every other request's writes behind it, until
+		// the deadline: a context without one has to end it by itself. A
+		// write cut short leaves part of a frame sent, and the caller closes
+		// the connection on its error.
+		interrupted = make(chan struct{})
+		nc := c.netConn
+		stop = context.AfterFunc(ctx, func() {
+			defer close(interrupted)
+			_ = nc.SetWriteDeadline(time.Unix(1, 0))
+		})
+	}
+	n, err := c.netConn.Write(buf)
+	fired := stop != nil && !stop()
+	if fired {
+		<-interrupted
+	}
+	if hasDeadline || fired {
+		_ = c.netConn.SetWriteDeadline(time.Time{})
+	}
+	if err != nil && ctx.Err() != nil {
+		err = fmt.Errorf("%w (%w)", ctx.Err(), err)
+		if n == 0 {
+			return errNotWritten{err}
+		}
+	}
 	return err
 }
+
+// errNotWritten is a write's error when nothing of the frame was written,
+// which leaves the connection as good as it was.
+type errNotWritten struct{ err error }
+
+func (e errNotWritten) Error() string { return e.err.Error() }
+func (e errNotWritten) Unwrap() error { return e.err }
 
 // readLoop reads responses and hands each to the request waiting on its
 // stream; an event goes to onEvent.
