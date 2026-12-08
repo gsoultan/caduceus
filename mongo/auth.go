@@ -27,6 +27,16 @@ import (
 // ErrAuth wraps a login that failed; it never quotes the password.
 var ErrAuth = errors.New("mongo: authentication failed")
 
+// maxSCRAMIterations bounds the key stretching a server may ask for, as the
+// PostgreSQL driver's does: past it, a server, or anything in its place,
+// could hold a login in PBKDF2 for minutes, deaf to its context. MongoDB's
+// default is 15,000 for SHA-256 and 10,000 for SHA-1.
+const maxSCRAMIterations = 1_000_000
+
+// maxSCRAMRounds bounds the empty rounds after the server's proof, of which
+// MongoDB sends at most one.
+const maxSCRAMRounds = 4
+
 func (c *conn) authenticate(ctx context.Context, hello bson.Raw) error {
 	a := c.config.Auth
 	mech := a.Mechanism
@@ -90,7 +100,7 @@ func (c *conn) scram(ctx context.Context, a *Credential, h func() hash.Hash, mec
 	fields := scramFields(string(serverFirst))
 	nonce, salt64, iterText := fields["r"], fields["s"], fields["i"]
 	iterations, err := strconv.Atoi(iterText)
-	if !strings.HasPrefix(nonce, clientNonce) || len(nonce) == len(clientNonce) || err != nil || iterations < 4096 {
+	if !strings.HasPrefix(nonce, clientNonce) || len(nonce) == len(clientNonce) || err != nil || iterations < 4096 || iterations > maxSCRAMIterations {
 		return errors.New("the server's first SCRAM message is malformed or too weak")
 	}
 	salt, err := base64.StdEncoding.DecodeString(salt64)
@@ -130,7 +140,13 @@ func (c *conn) scram(ctx context.Context, a *Credential, h func() hash.Hash, mec
 	if err != nil || !hmac.Equal(got, serverSig) {
 		return errors.New("the server did not prove it knows the password")
 	}
-	for done, _ := r.Lookup("done").Bool(); !done; done, _ = r.Lookup("done").Bool() {
+	for round := 0; ; round++ {
+		if done, _ := r.Lookup("done").Bool(); done {
+			break
+		}
+		if round == maxSCRAMRounds {
+			return errors.New("the server never finished the SCRAM exchange")
+		}
 		r, err = c.command(ctx, bson.D{
 			{Key: "saslContinue", Value: int32(1)}, {Key: "conversationId", Value: convID},
 			{Key: "payload", Value: bson.Binary{Data: []byte{}}}, {Key: "$db", Value: a.Source},
