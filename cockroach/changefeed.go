@@ -266,24 +266,62 @@ func firstFamily(create string) string {
 	return ""
 }
 
-// quoteName quotes each part of a dotted name that needs it.
+// quoteName quotes each part of a dotted name that needs it. A part
+// already in double quotes is kept as it is, dots and all, but only if it
+// is one whole quoted name: any other quote in a name is quoted itself,
+// so that no name can end its quotes early and run on as SQL.
 func quoteName(name string) string {
-	parts := strings.Split(name, ".")
-	for i, p := range parts {
-		if strings.HasPrefix(p, `"`) {
-			continue
+	var parts []string
+	for rest := name; ; {
+		var p string
+		if end := quotedPart(rest); end > 0 && (end == len(rest) || rest[end] == '.') {
+			p, rest = rest[:end], rest[end:]
+		} else if dot := strings.IndexByte(rest, '.'); dot >= 0 {
+			p, rest = quotePart(rest[:dot]), rest[dot:]
+		} else {
+			p, rest = quotePart(rest), ""
 		}
-		plain := p != ""
-		for _, r := range p {
-			if !(r == '_' || r >= 'a' && r <= 'z' || r >= '0' && r <= '9') {
-				plain = false
-			}
+		parts = append(parts, p)
+		if rest == "" {
+			break
 		}
-		if !plain {
-			parts[i] = `"` + strings.ReplaceAll(p, `"`, `""`) + `"`
-		}
+		rest = rest[1:] // the dot
 	}
 	return strings.Join(parts, ".")
+}
+
+// quotedPart is the length of the double-quoted name s starts with, quotes
+// doubled inside it, or 0 if it starts with none.
+func quotedPart(s string) int {
+	if !strings.HasPrefix(s, `"`) {
+		return 0
+	}
+	for i := 1; i < len(s); i++ {
+		if s[i] != '"' {
+			continue
+		}
+		if i+1 < len(s) && s[i+1] == '"' {
+			i++
+			continue
+		}
+		return i + 1
+	}
+	return 0
+}
+
+// quotePart quotes one part unless it is plain: lower case letters, digits
+// and underscores.
+func quotePart(p string) string {
+	plain := p != ""
+	for _, r := range p {
+		if !(r == '_' || r >= 'a' && r <= 'z' || r >= '0' && r <= '9') {
+			plain = false
+		}
+	}
+	if plain {
+		return p
+	}
+	return `"` + strings.ReplaceAll(p, `"`, `""`) + `"`
 }
 
 // Next returns the next change, waiting for one until ctx ends.

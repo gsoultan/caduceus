@@ -327,7 +327,10 @@ func parseResult(f frame) (*result, error) {
 	case resultRows:
 		res.meta = r.readMetadata(false)
 		n := r.int()
-		if n < 0 {
+		// Every value is at least its 4-byte length, so a count the body
+		// cannot hold is false; with no columns, a row is nothing at all and
+		// a count would spin a reader through that many empty rows.
+		if n < 0 || (n > 0 && (len(res.meta.columns) == 0 || int(n) > len(r.b)/(4*len(res.meta.columns)))) {
 			return nil, errMalformed
 		}
 		res.rows = int(n)

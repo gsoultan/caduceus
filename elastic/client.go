@@ -307,7 +307,7 @@ func (c *Client) Ping(ctx context.Context) error {
 // before dead ones.
 func (c *Client) pick() []*node {
 	n := len(c.nodes)
-	start := int(c.next.Add(1)-1) % n
+	start := int((c.next.Add(1) - 1) % uint32(n))
 	now := time.Now().UnixNano()
 	order := make([]*node, 0, n)
 	var dead []*node

@@ -37,6 +37,11 @@ type Session struct {
 	stop      chan struct{}
 	refreshMu sync.Mutex
 
+	// queuedMu guards queued, the reloads events asked for that are
+	// waiting or running, each true if an event asked for another pass.
+	queuedMu sync.Mutex
+	queued   map[string]bool
+
 	replicaMu    sync.Mutex
 	replicaCache map[string][][]*host // by keyspace, the replicas at each ring position
 
@@ -195,16 +200,50 @@ func (s *Session) event(f frame) {
 		// A node is reported down while it may still answer; requests find
 		// out for themselves.
 	default:
-		go func() {
+		s.queue("", func() {
 			// Let the node settle into the peers table first.
 			time.Sleep(time.Second)
-			ctx, cancel := context.WithTimeout(context.Background(), s.config.ConnectTimeout)
-			defer cancel()
-			if c := s.control.Load(); c != nil {
-				_ = s.refresh(ctx, c)
-			}
-		}()
+		}, func(ctx context.Context, c *conn) { _ = s.refresh(ctx, c) })
 	}
+}
+
+// queue runs reload on the control connection in the background, after
+// settle. A key has one goroutine at a time: an event while its reload
+// waits or runs asks it for one more pass, rather than for a goroutine of
+// its own, which a node, or anything in its place, could ask for faster than
+// they finish.
+func (s *Session) queue(key string, settle func(), reload func(context.Context, *conn)) {
+	s.queuedMu.Lock()
+	defer s.queuedMu.Unlock()
+	if _, ok := s.queued[key]; ok {
+		s.queued[key] = true
+		return
+	}
+	if s.queued == nil {
+		s.queued = map[string]bool{}
+	}
+	s.queued[key] = false
+	go func() {
+		for {
+			settle()
+			// The pass about to run covers every event until now.
+			s.queuedMu.Lock()
+			s.queued[key] = false
+			s.queuedMu.Unlock()
+			ctx, cancel := context.WithTimeout(context.Background(), s.config.ConnectTimeout)
+			if c := s.control.Load(); c != nil {
+				reload(ctx, c)
+			}
+			cancel()
+			s.queuedMu.Lock()
+			if !s.queued[key] {
+				delete(s.queued, key)
+				s.queuedMu.Unlock()
+				return
+			}
+			s.queuedMu.Unlock()
+		}
+	}()
 }
 
 // refresh reads the nodes and their tokens from system.local and
@@ -326,13 +365,10 @@ func (s *Session) schemaChanged(change string, r *reader) {
 	switch target {
 	case "KEYSPACE":
 		s.tablets.forget(keyspace, "")
-		go func() {
-			ctx, cancel := context.WithTimeout(context.Background(), s.config.ConnectTimeout)
-			defer cancel()
-			if c := s.control.Load(); c != nil {
-				_ = s.reloadKeyspace(ctx, c, keyspace, change == "DROPPED")
-			}
-		}()
+		dropped := change == "DROPPED"
+		s.queue("keyspace\x00"+change+"\x00"+keyspace, func() {}, func(ctx context.Context, c *conn) {
+			_ = s.reloadKeyspace(ctx, c, keyspace, dropped)
+		})
 	case "TABLE":
 		if change != "CREATED" {
 			s.tablets.forget(keyspace, table)
