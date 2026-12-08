@@ -17,7 +17,9 @@ type Batch struct {
 	columns  []Column
 	encoders []encoder
 	rows     int
-	done     bool
+	// sent counts the rows sent in blocks so far.
+	sent int64
+	done bool
 	// release, set by a Pool, gives the connection back once the batch is
 	// sent or abandoned.
 	release func()
@@ -198,7 +200,7 @@ func (b *Batch) Send() (Result, error) {
 	if err := c.drain(&c.aside); err != nil {
 		return Result{}, err
 	}
-	return Result{progress: c.progress}, nil
+	return Result{progress: c.progress, sent: b.sent}, nil
 }
 
 // Abort abandons the batch, nothing of which the server inserts. The
@@ -244,6 +246,7 @@ func (b *Batch) appendBlock(w []byte) []byte {
 		w = e.data(e.prefix(w))
 		e.truncate(0)
 	}
+	b.sent += int64(b.rows)
 	b.rows = 0
 	if c.compress {
 		w = c.compressFrom(w, from)

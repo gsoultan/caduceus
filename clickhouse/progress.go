@@ -14,5 +14,9 @@ type Progress struct {
 	// InsertedRows is what the server's profile events counted of the rows
 	// an INSERT inserted.
 	InsertedRows uint64
+	// AsyncInserts is how many INSERTs the server took as asynchronous
+	// inserts (async_insert, on by default since ClickHouse 25), whose rows
+	// it reports in no counter.
+	AsyncInserts uint64
 	Elapsed      time.Duration
 }
