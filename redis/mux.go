@@ -243,11 +243,20 @@ func (s *shared) readLoop() {
 		s.mu.Lock()
 		var c *call
 		var parse parser
+		unsent := false
 		if s.head < len(s.queue) {
 			c = s.queue[s.head]
 			parse = c.parse
+			// The call is still in the buffer the writer has yet to take:
+			// nothing of it was sent, and its caller may yet withdraw and
+			// recycle it while its reply is read.
+			unsent = c.gen == s.gen
 		}
 		s.mu.Unlock()
+		if unsent && b[0] != '>' {
+			s.stop(&ConnError{Err: errors.New("a reply to a command not sent")})
+			return
+		}
 		if b[0] == '>' || c == nil {
 			// Out of band, such as a tracking invalidation. A reply with no
 			// call waiting for it is a broken connection.

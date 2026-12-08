@@ -187,6 +187,22 @@ func ParseConfig(connString string) (*Config, error) {
 	return c, nil
 }
 
+// tlsFor is config for a connection to addr: with no server name of its
+// own, as when there are several addresses, it verifies addr's host, which
+// a config with none cannot, and would refuse every handshake.
+func tlsFor(config *tls.Config, addr string) *tls.Config {
+	if config.ServerName != "" || config.InsecureSkipVerify {
+		return config
+	}
+	host, _, err := net.SplitHostPort(addr)
+	if err != nil {
+		return config
+	}
+	c := config.Clone()
+	c.ServerName = host
+	return c
+}
+
 // Error codes, as the graph service reports them.
 const (
 	CodeBadUsernamePassword = -1001
@@ -315,11 +331,14 @@ func Connect(ctx context.Context, config *Config) (*Conn, error) {
 		dial = (&net.Dialer{KeepAlive: 30 * time.Second}).DialContext
 	}
 	// Take the addresses in turn, starting with the next one.
-	start := int(config.next.Add(1)-1) % len(config.Addresses)
+	// In uint32: an int of a count past 1<<31 is negative where int is 32
+	// bits wide, and would index before the first address.
+	start := int((config.next.Add(1) - 1) % uint32(len(config.Addresses)))
 	var raw net.Conn
 	var err error
+	var addr string
 	for i := range config.Addresses {
-		addr := config.Addresses[(start+i)%len(config.Addresses)]
+		addr = config.Addresses[(start+i)%len(config.Addresses)]
 		if raw, err = dial(ctx, "tcp", addr); err == nil || ctx.Err() != nil {
 			break
 		}
@@ -330,7 +349,7 @@ func Connect(ctx context.Context, config *Config) (*Conn, error) {
 	raw = sockio.Wrap(raw)
 	conn := raw
 	if config.TLS != nil {
-		tc := tls.Client(raw, config.TLS)
+		tc := tls.Client(raw, tlsFor(config.TLS, addr))
 		if err := tc.HandshakeContext(ctx); err != nil {
 			raw.Close()
 			return nil, &ConnError{Op: "tls handshake", Err: err}
