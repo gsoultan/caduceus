@@ -47,7 +47,11 @@ var (
 
 // Marshal encodes v as a document: a D, an M or any map with string keys, a
 // struct or a pointer to one, a Raw, or a Marshaler.
-func Marshal(v any) ([]byte, error) { return AppendDocument(nil, v) }
+func Marshal(v any) ([]byte, error) {
+	// Room for a typical document up front, where growing from nothing
+	// would reallocate it five or six times on the way.
+	return AppendDocument(make([]byte, 0, 256), v)
+}
 
 // AppendDocument appends v, encoded as Marshal does, to dst.
 func AppendDocument(dst []byte, v any) ([]byte, error) {
