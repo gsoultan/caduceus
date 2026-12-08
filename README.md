@@ -1165,7 +1165,9 @@ CI tests against Druid 31 on a single machine.
 
 Package `caduceus/redis` is a client for Redis and Redis Stack over RESP3, or
 RESP2 for servers before Redis 6, standard library only, in the same module:
-commands of every kind, a connection pool, and Redis Stack's vector search.
+commands of every kind, auto-pipelined connections shared by every goroutine,
+a connection pool, pub/sub, change data capture from streams and keyspace
+notifications, and Redis Stack's vector search.
 
 ```go
 import "github.com/gsoultan/caduceus/redis"
@@ -1191,8 +1193,11 @@ hits, err := client.KNN(ctx, redis.KNN{
 
 | | |
 | :--- | :--- |
-| **Connect** | `redis://user:password@host:6379/db`, `rediss://` for TLS, `unix:///path.sock`; `protocol` (3 by default, 2), `client_name`, `connect_timeout`, `tls=insecure`, and the `pool_*` options. `HELLO 3` logs in, falling back to `AUTH` on servers without it |
-| **Commands** | `Do` any command and `Pipeline` many in one round trip; every RESP3 type: maps, sets, doubles (with infinities and NaN), booleans, big numbers, verbatim strings, attributes; push messages are set aside. Helpers `Get`, `Set`, `Del`, `Exists`, `Expire`, `HSet`, `HGetAll`, and `String`, `Int`, `StringMap` to read replies. `WithConn` for `MULTI` and `WATCH` |
+| **Connect** | `redis://user:password@host:6379/db`, `rediss://` for TLS, `unix:///path.sock`; `protocol` (3 by default, 2), `multiplex`, `client_name`, `connect_timeout`, `tls=insecure`, and the `pool_*` options. `HELLO 3` logs in, falling back to `AUTH` on servers without it |
+| **Shared connections** | Commands from many goroutines share `multiplex` connections (2 by default; -1 turns sharing off): each caller's command is appended to a buffer, one write sends what has gathered, and replies are handed back in order, so a burst of callers costs a system call each way per batch, for the client and for the server. A caller with no other in flight takes a pooled connection instead, which skips the hand-offs. Commands that block or change the connection (`BLPOP`, `XREAD`, `MULTI`, `WATCH`, `SUBSCRIBE`, `SELECT`, `CLIENT` …) always take a connection of their own. At most 4096 calls wait on one connection, so callers faster than the server wait rather than pile up memory on either side; a command given up on before it was written is taken out and never sent; and a connection that answers nothing for 2 seconds after its oldest caller gave up is closed and replaced |
+| **Commands** | `Do` any command and `Pipeline` many in one round trip; `Batch` encodes commands as they are added, `Strings` without boxing, for `Exec` to send: a batch reused after `Reset` allocates once per round trip. Every RESP3 type: maps, sets, doubles (with infinities and NaN), booleans, big numbers, verbatim strings, attributes; push messages are set aside. Helpers `Get`, `Set`, `Del`, `Exists`, `Expire`, `HSet`, `HGetAll`, which read their replies straight into strings and maps, and `String`, `Int`, `StringMap` to read replies. `WithConn` for `MULTI` and `WATCH` |
+| **Pub/sub** | `Subscribe` and `PSubscribe` open a `PubSub` on a connection of its own; `Receive` returns each `Message`, and a context that ends before a message starts to arrive leaves the `PubSub` usable |
+| **CDC** | `NewStreamSource` reads streams as a `cdc.Source`: each entry an insert with its fields and ID, and a `Position` that resumes exactly after it. With a consumer group (created if asked) the source is a `cdc.Acker`: entries delivered before and never acknowledged come first, and `Ack` acknowledges with `XACK`. `NewKeyspaceSource` follows keyspace notifications: the key and event of every change, deletes, inserts and updates told apart; the server keeps none, so they carry no `Position` |
 | **Vector search** | `CreateIndex` on hashes or JSON with TEXT, TAG, NUMERIC, GEO and HNSW or FLAT VECTOR fields; `KNN` with a prefilter and `EF_RUNTIME`; `Search` with return fields, sorting, paging and parameters, in RESP2's or RESP3's reply form; `DropIndex`, `Indexes`; `VectorBytes` and `BytesVector` |
 | **Contexts** | A deadline or cancellation interrupts the socket; the connection, which may be mid-reply, is closed and the pool opens another |
 | **Errors** | `*redis.Error` with its kind (`ERR`, `WRONGTYPE`, `WRONGPASS`) and message, in place in a pipeline's replies; `ErrNil`. Replies are bounded: bulk strings at 512 MiB, 16 Mi elements and 64 levels (fuzzed). The password never appears in an error |
@@ -1482,7 +1487,7 @@ CI tests against Neo4j 5, Neo4j 4.4 and Memgraph.
 | `caduceus/hive` | HiveServer2 and the Spark Thrift Server: `Client`, `Conn`, `Config` and `ParseConfig`, `Query`, `Rows`, `Column`, `Bind`, `Literal`, `Error`, over Thrift (binary with SASL, or HTTP) |
 | `caduceus/nebula` | NebulaGraph: `Client`, `Conn`, `Config` and `ParseConfig`, `Execute`, `ResultSet`, `Vertex`, `Edge`, `Path`, `Error`, over Thrift |
 | `caduceus/druid` | Apache Druid: `Client`, `Config` and `ParseConfig`, `Query`, `Rows`, `Column`, `SubmitSQLTask`, `WaitTask`, `Native`, `Error`, over HTTP |
-| `caduceus/redis` | Redis and Redis Stack: `Client`, `Conn`, `Config` and `ParseConfig`, `Do`, `Pipeline`, RESP3 replies, `IndexDef`, `KNN`, `Search`, `Error` |
+| `caduceus/redis` | Redis and Redis Stack: `Client`, `Conn`, `Config` and `ParseConfig`, `Do`, `Pipeline`, `Batch`, RESP3 replies, `PubSub`, `NewStreamSource`, `NewKeyspaceSource`, `IndexDef`, `KNN`, `Search`, `Error` |
 | `caduceus/qdrant` | Qdrant: `Client`, `Config` and `ParseConfig`, collections, `Point`, `Search`, `Filter` and its conditions, `Error`, over gRPC |
 | `caduceus/milvus` | Milvus: `Client`, `Config` and `ParseConfig`, `Schema`, `Column`, `Index`, `Search`, `Query`, `ResultSet`, `Error`, over gRPC |
 | `caduceus/weaviate` | Weaviate: `Client`, `Config` and `ParseConfig`, `Class`, `Object`, `GetRequest`, `Where` and its builders, `Error`, over REST and GraphQL |

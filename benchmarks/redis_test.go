@@ -1,0 +1,417 @@
+// Copyright (c) 2026 Gembit Soultan Shirazi <gembit.soultan@gmail.com>. All rights reserved.
+
+package benchmarks
+
+import (
+	"context"
+	"crypto/tls"
+	"net"
+	"os"
+	"strconv"
+	"strings"
+	"sync/atomic"
+	"testing"
+
+	cadredis "github.com/gsoultan/caduceus/redis"
+	goredis "github.com/redis/go-redis/v9"
+	"github.com/redis/rueidis"
+)
+
+// caduceus/redis against redis/go-redis v9 and redis/rueidis, the two Redis
+// clients Go programs use, over RESP3 with no client-side caching.
+//
+// Each reports, besides time and allocations, net-B/op: the bytes that went
+// over the socket, both ways, per operation.
+//
+// REDIS_URL is a redis:// URL, such as redis://127.0.0.1:6379/0.
+
+// countingConn counts the bytes a connection reads and writes.
+type countingConn struct {
+	net.Conn
+	n *atomic.Int64
+}
+
+func (c countingConn) Read(p []byte) (int, error) {
+	n, err := c.Conn.Read(p)
+	c.n.Add(int64(n))
+	return n, err
+}
+
+func (c countingConn) Write(p []byte) (int, error) {
+	n, err := c.Conn.Write(p)
+	c.n.Add(int64(n))
+	return n, err
+}
+
+type redisClient struct {
+	name string
+	// bytes counts what went over the client's sockets.
+	bytes *atomic.Int64
+	get   func(ctx context.Context, key string) (string, error)
+	set   func(ctx context.Context, key, value string) error
+	// pipe sets each key to value in one round trip.
+	pipe    func(ctx context.Context, keys []string, value string) error
+	hgetall func(ctx context.Context, key string) (map[string]string, error)
+	mget    func(ctx context.Context, keys []string) ([]string, error)
+}
+
+func redisClients(b *testing.B, poolSize int) []redisClient {
+	b.Helper()
+	u := os.Getenv("REDIS_URL")
+	if u == "" {
+		b.Skip("REDIS_URL not set")
+	}
+	ctx := b.Context()
+
+	var clients []redisClient
+
+	// caduceus
+	{
+		n := new(atomic.Int64)
+		config, err := cadredis.ParseConfig(u)
+		if err != nil {
+			b.Fatal(err)
+		}
+		config.Limits.MaxConns = int32(poolSize)
+		config.DialContext = func(ctx context.Context, network, addr string) (net.Conn, error) {
+			c, err := (&net.Dialer{}).DialContext(ctx, network, addr)
+			if err != nil {
+				return nil, err
+			}
+			return countingConn{c, n}, nil
+		}
+		c, err := cadredis.NewClient(config)
+		if err != nil {
+			b.Fatal(err)
+		}
+		if err := c.Ping(ctx); err != nil {
+			b.Fatal(err)
+		}
+		b.Cleanup(c.Close)
+		// One caller at a time runs the pipeline benchmark.
+		batch := new(cadredis.Batch)
+		clients = append(clients, redisClient{
+			name:  "caduceus",
+			bytes: n,
+			get:   c.Get,
+			set: func(ctx context.Context, key, value string) error {
+				_, err := c.Do(ctx, "SET", key, value)
+				return err
+			},
+			pipe: func(ctx context.Context, keys []string, value string) error {
+				batch.Reset()
+				for _, k := range keys {
+					batch.Strings("SET", k, value)
+				}
+				replies, err := c.Exec(ctx, batch)
+				if err != nil {
+					return err
+				}
+				for _, r := range replies {
+					if e, ok := r.(*cadredis.Error); ok {
+						return e
+					}
+				}
+				return nil
+			},
+			hgetall: c.HGetAll,
+			mget: func(ctx context.Context, keys []string) ([]string, error) {
+				args := make([]any, 0, len(keys)+1)
+				args = append(args, "MGET")
+				for _, k := range keys {
+					args = append(args, k)
+				}
+				v, err := c.Do(ctx, args...)
+				if err != nil {
+					return nil, err
+				}
+				items := v.([]any)
+				out := make([]string, len(items))
+				for i, x := range items {
+					out[i], _ = x.(string)
+				}
+				return out, nil
+			},
+		})
+	}
+
+	// go-redis
+	{
+		n := new(atomic.Int64)
+		opts, err := goredis.ParseURL(u)
+		if err != nil {
+			b.Fatal(err)
+		}
+		opts.Protocol = 3
+		opts.PoolSize = poolSize
+		opts.MinIdleConns = 0
+		opts.DisableIdentity = true
+		opts.Dialer = func(ctx context.Context, network, addr string) (net.Conn, error) {
+			c, err := (&net.Dialer{}).DialContext(ctx, network, addr)
+			if err != nil {
+				return nil, err
+			}
+			return countingConn{c, n}, nil
+		}
+		c := goredis.NewClient(opts)
+		if err := c.Ping(ctx).Err(); err != nil {
+			b.Fatal(err)
+		}
+		b.Cleanup(func() { _ = c.Close() })
+		clients = append(clients, redisClient{
+			name:  "go-redis",
+			bytes: n,
+			get:   func(ctx context.Context, key string) (string, error) { return c.Get(ctx, key).Result() },
+			set: func(ctx context.Context, key, value string) error {
+				return c.Set(ctx, key, value, 0).Err()
+			},
+			pipe: func(ctx context.Context, keys []string, value string) error {
+				p := c.Pipeline()
+				for _, k := range keys {
+					p.Set(ctx, k, value, 0)
+				}
+				_, err := p.Exec(ctx)
+				return err
+			},
+			hgetall: func(ctx context.Context, key string) (map[string]string, error) {
+				return c.HGetAll(ctx, key).Result()
+			},
+			mget: func(ctx context.Context, keys []string) ([]string, error) {
+				vs, err := c.MGet(ctx, keys...).Result()
+				if err != nil {
+					return nil, err
+				}
+				out := make([]string, len(vs))
+				for i, x := range vs {
+					out[i], _ = x.(string)
+				}
+				return out, nil
+			},
+		})
+	}
+
+	// rueidis
+	{
+		n := new(atomic.Int64)
+		opts, err := rueidis.ParseURL(u)
+		if err != nil {
+			b.Fatal(err)
+		}
+		opts.DisableCache = true
+		opts.DialCtxFn = func(ctx context.Context, addr string, d *net.Dialer, _ *tls.Config) (net.Conn, error) {
+			c, err := d.DialContext(ctx, "tcp", addr)
+			if err != nil {
+				return nil, err
+			}
+			return countingConn{c, n}, nil
+		}
+		c, err := rueidis.NewClient(opts)
+		if err != nil {
+			b.Fatal(err)
+		}
+		b.Cleanup(c.Close)
+		clients = append(clients, redisClient{
+			name:  "rueidis",
+			bytes: n,
+			get: func(ctx context.Context, key string) (string, error) {
+				return c.Do(ctx, c.B().Get().Key(key).Build()).ToString()
+			},
+			set: func(ctx context.Context, key, value string) error {
+				return c.Do(ctx, c.B().Set().Key(key).Value(value).Build()).Error()
+			},
+			pipe: func(ctx context.Context, keys []string, value string) error {
+				cmds := make(rueidis.Commands, len(keys))
+				for i, k := range keys {
+					cmds[i] = c.B().Set().Key(k).Value(value).Build()
+				}
+				for _, r := range c.DoMulti(ctx, cmds...) {
+					if err := r.Error(); err != nil {
+						return err
+					}
+				}
+				return nil
+			},
+			hgetall: func(ctx context.Context, key string) (map[string]string, error) {
+				return c.Do(ctx, c.B().Hgetall().Key(key).Build()).AsStrMap()
+			},
+			mget: func(ctx context.Context, keys []string) ([]string, error) {
+				return c.Do(ctx, c.B().Mget().Key(keys...).Build()).AsStrSlice()
+			},
+		})
+	}
+	return clients
+}
+
+func reportNet(b *testing.B, n *atomic.Int64, start int64) {
+	b.ReportMetric(float64(n.Load()-start)/float64(b.N), "net-B/op")
+}
+
+// serverCPU is the CPU time the Redis server has used, user and system, in
+// seconds, read on a connection of its own.
+func serverCPU(b *testing.B) float64 {
+	c, err := cadredis.Open(context.Background(), os.Getenv("REDIS_URL"))
+	if err != nil {
+		b.Fatal(err)
+	}
+	defer c.Close()
+	v, err := c.Do(context.Background(), "INFO", "cpu")
+	if err != nil {
+		b.Fatal(err)
+	}
+	info, _ := cadredis.String(v)
+	var total float64
+	for _, line := range strings.Split(info, "\r\n") {
+		k, val, _ := strings.Cut(line, ":")
+		if k == "used_cpu_user" || k == "used_cpu_sys" {
+			f, _ := strconv.ParseFloat(val, 64)
+			total += f
+		}
+	}
+	return total
+}
+
+func benchRedis(b *testing.B, poolSize int, setup func(ctx context.Context, c redisClient), run func(b *testing.B, ctx context.Context, c redisClient)) {
+	for _, c := range redisClients(b, poolSize) {
+		b.Run(c.name, func(b *testing.B) {
+			ctx := context.Background()
+			if setup != nil {
+				setup(ctx, c)
+			}
+			start := c.bytes.Load()
+			cpu := serverCPU(b)
+			b.ReportAllocs()
+			b.ResetTimer()
+			run(b, ctx, c)
+			b.StopTimer()
+			reportNet(b, c.bytes, start)
+			// The server's CPU time per operation, which a client that
+			// writes commands together saves the server too.
+			b.ReportMetric((serverCPU(b)-cpu)*1e9/float64(b.N), "server-ns/op")
+		})
+	}
+}
+
+func BenchmarkRedisGet(b *testing.B) {
+	const key = "caduceus:bench:get"
+	benchRedis(b, 1, func(ctx context.Context, c redisClient) {
+		if err := c.set(ctx, key, strings.Repeat("v", 64)); err != nil {
+			b.Fatal(err)
+		}
+	}, func(b *testing.B, ctx context.Context, c redisClient) {
+		for range b.N {
+			if v, err := c.get(ctx, key); err != nil || len(v) != 64 {
+				b.Fatal(v, err)
+			}
+		}
+	})
+}
+
+func BenchmarkRedisSet(b *testing.B) {
+	const key = "caduceus:bench:set"
+	value := strings.Repeat("v", 64)
+	benchRedis(b, 1, nil, func(b *testing.B, ctx context.Context, c redisClient) {
+		for range b.N {
+			if err := c.set(ctx, key, value); err != nil {
+				b.Fatal(err)
+			}
+		}
+	})
+}
+
+func BenchmarkRedisGet16K(b *testing.B) {
+	const key = "caduceus:bench:get16k"
+	benchRedis(b, 1, func(ctx context.Context, c redisClient) {
+		if err := c.set(ctx, key, strings.Repeat("v", 16<<10)); err != nil {
+			b.Fatal(err)
+		}
+	}, func(b *testing.B, ctx context.Context, c redisClient) {
+		b.SetBytes(16 << 10)
+		for range b.N {
+			if v, err := c.get(ctx, key); err != nil || len(v) != 16<<10 {
+				b.Fatal(len(v), err)
+			}
+		}
+	})
+}
+
+func BenchmarkRedisPipeline100(b *testing.B) {
+	keys := make([]string, 100)
+	for i := range keys {
+		keys[i] = "caduceus:bench:pipe:" + strconv.Itoa(i)
+	}
+	value := strings.Repeat("v", 64)
+	benchRedis(b, 1, nil, func(b *testing.B, ctx context.Context, c redisClient) {
+		for range b.N {
+			if err := c.pipe(ctx, keys, value); err != nil {
+				b.Fatal(err)
+			}
+		}
+	})
+}
+
+func BenchmarkRedisMGet100(b *testing.B) {
+	keys := make([]string, 100)
+	for i := range keys {
+		keys[i] = "caduceus:bench:pipe:" + strconv.Itoa(i)
+	}
+	value := strings.Repeat("v", 64)
+	benchRedis(b, 1, func(ctx context.Context, c redisClient) {
+		if err := c.pipe(ctx, keys, value); err != nil {
+			b.Fatal(err)
+		}
+	}, func(b *testing.B, ctx context.Context, c redisClient) {
+		for range b.N {
+			if vs, err := c.mget(ctx, keys); err != nil || len(vs) != 100 || vs[99] != value {
+				b.Fatal(err)
+			}
+		}
+	})
+}
+
+func BenchmarkRedisHGetAll50(b *testing.B) {
+	const key = "caduceus:bench:hash"
+	if u := os.Getenv("REDIS_URL"); u != "" {
+		c, err := cadredis.Open(b.Context(), u)
+		if err != nil {
+			b.Fatal(err)
+		}
+		args := []any{key}
+		for i := range 50 {
+			args = append(args, "field"+strconv.Itoa(i), strings.Repeat("v", 32))
+		}
+		if _, err := c.HSet(b.Context(), key, args[1:]...); err != nil {
+			b.Fatal(err)
+		}
+		c.Close()
+	}
+	benchRedis(b, 1, func(ctx context.Context, c redisClient) {
+		_ = c // the hash is written once, below, for every client
+	}, func(b *testing.B, ctx context.Context, c redisClient) {
+		for range b.N {
+			if m, err := c.hgetall(ctx, key); err != nil || len(m) != 50 {
+				b.Fatal(len(m), err)
+			}
+		}
+	})
+}
+
+// BenchmarkRedisGetParallel is many goroutines sharing one client, with a
+// pool of 16 connections where the client pools.
+func BenchmarkRedisGetParallel(b *testing.B) {
+	const key = "caduceus:bench:get"
+	benchRedis(b, 16, func(ctx context.Context, c redisClient) {
+		if err := c.set(ctx, key, strings.Repeat("v", 64)); err != nil {
+			b.Fatal(err)
+		}
+	}, func(b *testing.B, ctx context.Context, c redisClient) {
+		b.SetParallelism(8)
+		b.RunParallel(func(pb *testing.PB) {
+			for pb.Next() {
+				if v, err := c.get(ctx, key); err != nil || len(v) != 64 {
+					b.Error(v, err)
+					return
+				}
+			}
+		})
+	})
+}

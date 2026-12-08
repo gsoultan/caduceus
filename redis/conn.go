@@ -49,7 +49,13 @@ type Config struct {
 	ConnectTimeout time.Duration
 	// DialContext, if set, opens the connection.
 	DialContext func(ctx context.Context, network, address string) (net.Conn, error)
-	// Limits are the pool's.
+	// Multiplex is how many connections the client shares among the
+	// commands of every goroutine, written together and answered in order;
+	// see Client. Zero means 2, and a negative number shares none: every
+	// command then takes a connection of its own from the pool.
+	Multiplex int
+	// Limits are the pool's, which serves commands that cannot share a
+	// connection, WithConn, and every command when Multiplex is negative.
 	Limits connpool.Limits
 }
 
@@ -58,8 +64,8 @@ type Config struct {
 //	redis://user:password@host:6379/0?protocol=3&client_name=app
 //
 // rediss:// is TLS, and unix:///path/to/redis.sock?db=0 a Unix socket. The
-// options are db, protocol, client_name, connect_timeout, tls (insecure to
-// skip checking the certificate), and the pool_* options.
+// options are db, protocol, multiplex, client_name, connect_timeout, tls
+// (insecure to skip checking the certificate), and the pool_* options.
 func ParseConfig(connString string) (*Config, error) {
 	scheme, rest, ok := strings.Cut(connString, "://")
 	if !ok {
@@ -150,6 +156,12 @@ func ParseConfig(connString string) (*Config, error) {
 				return nil, fmt.Errorf("%w: invalid db", ErrInvalidConnString)
 			}
 			c.DB = db
+		case "multiplex":
+			n, err := strconv.Atoi(v)
+			if err != nil {
+				return nil, fmt.Errorf("%w: invalid multiplex", ErrInvalidConnString)
+			}
+			c.Multiplex = n
 		case "protocol":
 			switch v {
 			case "2":
@@ -240,7 +252,7 @@ func Connect(ctx context.Context, config *Config) (*Conn, error) {
 	}
 	netConn, err := dial(ctx, network, config.Address)
 	if err != nil {
-		if ctxErr := ctx.Err(); ctxErr != nil {
+		if ctxErr := ctxDone(ctx); ctxErr != nil {
 			return nil, ctxErr
 		}
 		return nil, &ConnError{Err: err}
@@ -250,7 +262,7 @@ func Connect(ctx context.Context, config *Config) (*Conn, error) {
 		tlsConn := tls.Client(netConn, config.TLS)
 		if err := tlsConn.HandshakeContext(ctx); err != nil {
 			netConn.Close()
-			if ctxErr := ctx.Err(); ctxErr != nil {
+			if ctxErr := ctxDone(ctx); ctxErr != nil {
 				return nil, ctxErr
 			}
 			return nil, &ConnError{Err: err}
@@ -263,6 +275,19 @@ func Connect(ctx context.Context, config *Config) (*Conn, error) {
 		return nil, err
 	}
 	return c, nil
+}
+
+// ctxDone is ctx's error, or DeadlineExceeded if its deadline has passed:
+// a socket's deadline, which is the context's, can pass a moment before the
+// context sees its own.
+func ctxDone(ctx context.Context) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if d, ok := ctx.Deadline(); ok && !time.Now().Before(d) {
+		return context.DeadlineExceeded
+	}
+	return nil
 }
 
 func (c *Conn) login(ctx context.Context) error {
@@ -353,59 +378,77 @@ func (c *Conn) fail(err error) error {
 // string, int64, float64, bool, nil, *big.Int, []any for an array or a
 // set, Map, or Verbatim. An error reply is returned as an *Error.
 func (c *Conn) Do(ctx context.Context, args ...any) (any, error) {
-	replies, err := c.Pipeline(ctx, [][]any{args})
+	if len(args) == 0 {
+		return nil, errors.New("redis: an empty command")
+	}
+	_, rep, err := c.roundTrip(ctx, 1, func(b []byte) ([]byte, error) { return appendCommand(b, args) }, nil)
 	if err != nil {
 		return nil, err
 	}
-	if e, ok := replies[0].(*Error); ok {
+	if e, ok := rep.v.(*Error); ok {
 		return nil, e
 	}
-	return replies[0], nil
+	return rep.v, nil
 }
 
 // Pipeline sends commands in one write and reads their replies in order.
 // A command's error reply is its *Error in the replies; the error returned
 // is the connection's, which closes it.
 func (c *Conn) Pipeline(ctx context.Context, cmds [][]any) ([]any, error) {
-	if c.broken != nil {
-		return nil, ErrClosed
-	}
 	if len(cmds) == 0 {
 		return nil, nil
 	}
-	c.wbuf = c.wbuf[:0]
-	for _, cmd := range cmds {
-		if len(cmd) == 0 {
-			return nil, errors.New("redis: an empty command")
-		}
-		var err error
-		if c.wbuf, err = appendCommand(c.wbuf, cmd); err != nil {
-			return nil, err
-		}
+	replies, rep, err := c.roundTrip(ctx, len(cmds), func(b []byte) ([]byte, error) { return appendCommands(b, cmds) }, nil)
+	if err == nil && len(cmds) == 1 {
+		replies = []any{rep.v}
+	}
+	return replies, err
+}
+
+// roundTrip writes what encode appends and reads want replies, with parse,
+// or reader.reply if parse is nil. One reply comes back alone, as rep;
+// more than one in replies, untyped.
+func (c *Conn) roundTrip(ctx context.Context, want int, encode func([]byte) ([]byte, error), parse parser) (replies []any, rep reply, err error) {
+	if c.broken != nil {
+		return nil, rep, ErrClosed
+	}
+	if c.wbuf, err = encode(c.wbuf[:0]); err != nil {
+		return nil, rep, err
 	}
 	if err := c.w.start(ctx, c.netConn); err != nil {
-		return nil, err
+		return nil, rep, err
 	}
 	defer c.w.finish(c.netConn)
 	if _, err := c.netConn.Write(c.wbuf); err != nil {
-		return nil, c.fail(err)
+		return nil, rep, c.fail(err)
 	}
 	if cap(c.wbuf) > 1<<20 {
 		c.wbuf = nil
 	}
-	replies := make([]any, 0, len(cmds))
-	for len(replies) < len(cmds) {
-		v, err := c.r.reply()
-		if err != nil {
-			return nil, c.fail(err)
-		}
-		if _, ok := v.(Push); ok {
+	if parse == nil || want > 1 {
+		parse = parseAny
+	}
+	if want > 1 {
+		replies = make([]any, 0, want)
+	}
+	for got := 0; got < want; {
+		if b, err := c.r.r.Peek(1); err == nil && b[0] == '>' {
 			// Out-of-band, such as a tracking invalidation: not a reply.
+			if _, err := c.r.reply(); err != nil {
+				return nil, rep, c.fail(err)
+			}
 			continue
 		}
-		replies = append(replies, v)
+		rep, err = parse(&c.r)
+		if err != nil {
+			return nil, rep, c.fail(err)
+		}
+		if want > 1 {
+			replies = append(replies, rep.v)
+		}
+		got++
 	}
-	return replies, nil
+	return replies, rep, nil
 }
 
 // Ping checks the connection with a round trip.

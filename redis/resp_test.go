@@ -104,6 +104,9 @@ func TestParseConfig(t *testing.T) {
 		c.ClientName != "app" || c.Limits.MaxConns != 7 || c.ConnectTimeout != 2*time.Second || c.TLS == nil || c.TLS.ServerName != "cache.example" {
 		t.Errorf("got %+v", c)
 	}
+	if c, err := ParseConfig("redis://h?multiplex=-1"); err != nil || c.Multiplex != -1 {
+		t.Errorf("multiplex: %+v, %v", c, err)
+	}
 	c, err = ParseConfig("redis://secret@h")
 	if err != nil || c.User != "" || c.Password != "secret" || c.Address != "h:6379" || c.Protocol != 3 {
 		t.Errorf("password only: %+v, %v", c, err)
@@ -112,7 +115,7 @@ func TestParseConfig(t *testing.T) {
 	if err != nil || c.Network != "unix" || c.Address != "/var/run/redis.sock" || c.Password != "pw" || c.DB != 2 {
 		t.Errorf("unix: %+v, %v", c, err)
 	}
-	for _, bad := range []string{"h:6379", "memcached://h", "redis://", "redis://h:0", "redis://h/x", "redis://h?protocol=4", "redis://h?x=1", "redis://h?pool_max_conns=0", "unix://relative", "redis://h?client_name=a%20b", "redis://%zz@h"} {
+	for _, bad := range []string{"h:6379", "memcached://h", "redis://", "redis://h:0", "redis://h/x", "redis://h?protocol=4", "redis://h?x=1", "redis://h?pool_max_conns=0", "unix://relative", "redis://h?client_name=a%20b", "redis://%zz@h", "redis://h?multiplex=x"} {
 		if _, err := ParseConfig(bad); !errors.Is(err, ErrInvalidConnString) {
 			t.Errorf("%s: %v", bad, err)
 		}
@@ -170,26 +173,30 @@ func server(t *testing.T, reply func(n int) string) *Config {
 }
 
 func TestBrokenConnectionIsReplaced(t *testing.T) {
-	config := server(t, func(n int) string {
-		if n == 1 {
-			return "?garbage\r\n"
+	// On the pool's one connection, and on one shared connection.
+	for _, multiplex := range []int{-1, 1} {
+		config := server(t, func(n int) string {
+			if n == 1 {
+				return "?garbage\r\n"
+			}
+			return "+PONG\r\n"
+		})
+		config.Limits.MaxConns = 1
+		config.Multiplex = multiplex
+		c, err := NewClient(config)
+		if err != nil {
+			t.Fatal(err)
 		}
-		return "+PONG\r\n"
-	})
-	config.Limits.MaxConns = 1
-	c, err := NewClient(config)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer c.Close()
-	if err := c.Ping(t.Context()); err != nil {
-		t.Fatal(err)
-	}
-	if err := c.Ping(t.Context()); !errors.Is(err, ErrProtocol) {
-		t.Fatalf("garbage = %v", err)
-	}
-	if err := c.Ping(t.Context()); err != nil {
-		t.Fatalf("after garbage: %v", err)
+		defer c.Close()
+		if err := c.Ping(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		if err := c.Ping(t.Context()); !errors.Is(err, ErrProtocol) {
+			t.Fatalf("multiplex %d: garbage = %v", multiplex, err)
+		}
+		if err := c.Ping(t.Context()); err != nil {
+			t.Fatalf("multiplex %d: after garbage: %v", multiplex, err)
+		}
 	}
 }
 
@@ -223,6 +230,15 @@ func FuzzReply(f *testing.F) {
 			}
 			parseSearch(v)
 			StringMap(v)
+		}
+		// The typed readers take the same input without panicking.
+		for _, parse := range []parser{parseString, parseStringMap} {
+			r := reader{r: bufio.NewReaderSize(strings.NewReader(s), 64)}
+			for range 4 {
+				if _, err := parse(&r); err != nil {
+					break
+				}
+			}
 		}
 	})
 }

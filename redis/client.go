@@ -8,15 +8,37 @@ import (
 	"fmt"
 	"math/big"
 	"strconv"
+	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/gsoultan/caduceus/internal/connpool"
 )
 
 // Client is a pool of connections, safe for concurrent use.
+//
+// Commands from many goroutines share a few connections, written together
+// and answered in order, so that a burst of callers costs a system call or
+// two rather than one per command; see Config.Multiplex. A command that
+// blocks or changes its connection's state, such as BLPOP, XREAD, MULTI or
+// SUBSCRIBE, takes a connection of its own from the pool instead.
 type Client struct {
 	config *Config
 	pool   *connpool.Pool[*Conn]
+
+	// shared are the shared connections, opened as needed; nil when
+	// Multiplex turns sharing off.
+	shared []atomic.Pointer[shared]
+	next   atomic.Uint32
+	// opening is held while a shared connection opens; a channel, so that
+	// a caller waiting for it can give up.
+	opening chan struct{}
+	closed  atomic.Bool
+	wg      sync.WaitGroup
+	// busy counts the commands in flight. One alone runs on a pooled
+	// connection, which answers it without passing it between goroutines;
+	// with others about, it shares.
+	busy atomic.Int32
 }
 
 // NewClient makes a client. It connects as commands need connections.
@@ -29,7 +51,13 @@ func NewClient(config *Config) (*Client, error) {
 		return nil, err
 	}
 	cfg := *config
-	c := &Client{config: &cfg}
+	c := &Client{config: &cfg, opening: make(chan struct{}, 1)}
+	switch n := cfg.Multiplex; {
+	case n == 0:
+		c.shared = make([]atomic.Pointer[shared], defaultMultiplex)
+	case n > 0:
+		c.shared = make([]atomic.Pointer[shared], n)
+	}
 	c.pool = connpool.New(connpool.Config[*Conn]{
 		Connect: func(ctx context.Context) (*Conn, error) { return Connect(ctx, c.config) },
 		Recycle: func(conn *Conn) bool { return conn.broken == nil },
@@ -57,36 +85,132 @@ func Open(ctx context.Context, connString string) (*Client, error) {
 	return c, nil
 }
 
-// Close closes the client's connections.
-func (c *Client) Close() { c.pool.Close() }
+// defaultMultiplex is how many shared connections a client opens, at most,
+// unless Config.Multiplex says otherwise.
+const defaultMultiplex = 2
 
-func (c *Client) acquire(ctx context.Context) (*connpool.Member[*Conn], error) {
-	m, err := c.pool.Acquire(ctx, func(err error) error { return err })
-	if errors.Is(err, connpool.ErrClosed) {
+// Close closes the client's connections. Commands still waiting fail with
+// ErrClosed.
+func (c *Client) Close() {
+	c.opening <- struct{}{}
+	c.closed.Store(true)
+	<-c.opening
+	for i := range c.shared {
+		if s := c.shared[i].Load(); s != nil {
+			s.stop(ErrClosed)
+		}
+	}
+	c.wg.Wait()
+	c.pool.Close()
+}
+
+// sharedConn returns a shared connection, opening it if need be.
+func (c *Client) sharedConn(ctx context.Context) (*shared, error) {
+	i := 0
+	if len(c.shared) > 1 {
+		i = int(c.next.Add(1) % uint32(len(c.shared)))
+	}
+	if s := c.shared[i].Load(); s != nil && !s.dead.Load() {
+		return s, nil
+	}
+	select {
+	case c.opening <- struct{}{}:
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+	defer func() { <-c.opening }()
+	if c.closed.Load() {
 		return nil, ErrClosed
 	}
-	return m, err
+	if s := c.shared[i].Load(); s != nil && !s.dead.Load() {
+		return s, nil
+	}
+	conn, err := Connect(ctx, c.config)
+	if err != nil {
+		return nil, err
+	}
+	s := startShared(conn, &c.wg)
+	c.shared[i].Store(s)
+	return s, nil
 }
 
-// Do runs a command on a connection from the pool; see Conn.Do.
+// call runs a round trip: what encode writes, want replies read with parse
+// (reader.reply if nil). One reply comes back as rep; more in replies.
+// shareable says the commands may go on a shared connection.
+func (c *Client) call(ctx context.Context, shareable bool, want int, encode func([]byte) ([]byte, error), parse parser) (replies []any, rep reply, err error) {
+	alone := c.busy.Add(1) == 1
+	defer c.busy.Add(-1)
+	if !shareable || alone || c.shared == nil {
+		m, err := c.acquire(ctx)
+		if err != nil {
+			return nil, rep, err
+		}
+		defer c.pool.Release(m)
+		return m.Conn.roundTrip(ctx, want, encode, parse)
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, rep, err
+	}
+	for retried := false; ; retried = true {
+		if c.closed.Load() {
+			return nil, rep, ErrClosed
+		}
+		s, err := c.sharedConn(ctx)
+		if err != nil {
+			return nil, rep, err
+		}
+		cl := newCall(want, parse)
+		if err := s.enqueue(ctx, cl, encode); err != nil {
+			cl.recycle()
+			var unsent errUnsent
+			if errors.As(err, &unsent) {
+				// The connection had failed before this call was
+				// sent: another can take it, once.
+				if !retried {
+					continue
+				}
+				return nil, rep, unsent.err
+			}
+			return nil, rep, err
+		}
+		return cl.wait(ctx, s)
+	}
+}
+
+// Do runs a command and returns its reply; see Conn.Do.
 func (c *Client) Do(ctx context.Context, args ...any) (any, error) {
-	m, err := c.acquire(ctx)
+	if len(args) == 0 {
+		return nil, errors.New("redis: an empty command")
+	}
+	_, rep, err := c.call(ctx, !dedicated(args), 1, func(b []byte) ([]byte, error) { return appendCommand(b, args) }, nil)
 	if err != nil {
 		return nil, err
 	}
-	defer c.pool.Release(m)
-	return m.Conn.Do(ctx, args...)
+	if e, ok := rep.v.(*Error); ok {
+		return nil, e
+	}
+	return rep.v, nil
 }
 
-// Pipeline runs commands in one round trip on a connection from the pool;
-// see Conn.Pipeline.
+// Pipeline runs commands in one round trip; see Conn.Pipeline.
 func (c *Client) Pipeline(ctx context.Context, cmds [][]any) ([]any, error) {
-	m, err := c.acquire(ctx)
-	if err != nil {
-		return nil, err
+	if len(cmds) == 0 {
+		return nil, nil
 	}
-	defer c.pool.Release(m)
-	return m.Conn.Pipeline(ctx, cmds)
+	shareable := true
+	for _, cmd := range cmds {
+		if len(cmd) == 0 {
+			return nil, errors.New("redis: an empty command")
+		}
+		if dedicated(cmd) {
+			shareable = false
+		}
+	}
+	replies, rep, err := c.call(ctx, shareable, len(cmds), func(b []byte) ([]byte, error) { return appendCommands(b, cmds) }, nil)
+	if err == nil && len(cmds) == 1 {
+		replies = []any{rep.v}
+	}
+	return replies, err
 }
 
 // WithConn runs fn with a connection of its own, for commands that need
@@ -99,6 +223,25 @@ func (c *Client) WithConn(ctx context.Context, fn func(*Conn) error) error {
 	}
 	defer c.pool.Release(m)
 	return fn(m.Conn)
+}
+
+// strings runs a command of string arguments, reading its reply with parse.
+func (c *Client) strings(ctx context.Context, parse parser, args ...string) (reply, error) {
+	_, rep, err := c.call(ctx, true, 1, func(b []byte) ([]byte, error) { return appendStrings(b, args...), nil }, parse)
+	if err == nil {
+		if e, ok := rep.v.(*Error); ok {
+			return rep, e
+		}
+	}
+	return rep, err
+}
+
+func (c *Client) acquire(ctx context.Context) (*connpool.Member[*Conn], error) {
+	m, err := c.pool.Acquire(ctx, func(err error) error { return err })
+	if errors.Is(err, connpool.ErrClosed) {
+		return nil, ErrClosed
+	}
+	return m, err
 }
 
 // Ping checks that the server answers.
@@ -116,40 +259,64 @@ var ErrNil = errors.New("redis: nil")
 
 // Get returns a string key's value, or ErrNil.
 func (c *Client) Get(ctx context.Context, key string) (string, error) {
-	v, err := c.Do(ctx, "GET", key)
-	if err != nil {
-		return "", err
+	rep, err := c.strings(ctx, parseString, "GET", key)
+	if err != nil || rep.typed {
+		return rep.s, err
 	}
-	return String(v)
+	return String(rep.v)
 }
 
 // Set sets a key, expiring after ttl if ttl is positive, to the
 // millisecond.
 func (c *Client) Set(ctx context.Context, key string, value any, ttl time.Duration) error {
-	args := []any{"SET", key, value}
-	if ttl > 0 {
-		args = append(args, "PX", int64(ttl/time.Millisecond))
+	_, rep, err := c.call(ctx, true, 1, func(b []byte) ([]byte, error) {
+		n := 3
+		if ttl > 0 {
+			n = 5
+		}
+		b = appendHeader(b, '*', n)
+		b = appendBulkString(b, "SET")
+		b = appendBulkString(b, key)
+		b, err := appendArg(b, value)
+		if err != nil {
+			return b, fmt.Errorf("redis: the value: %w", err)
+		}
+		if ttl > 0 {
+			var scratch [20]byte
+			b = appendBulkString(b, "PX")
+			b = appendBulk(b, strconv.AppendInt(scratch[:0], int64(ttl/time.Millisecond), 10))
+		}
+		return b, nil
+	}, nil)
+	if err == nil {
+		if e, ok := rep.v.(*Error); ok {
+			return e
+		}
 	}
-	_, err := c.Do(ctx, args...)
 	return err
 }
 
 // Del deletes keys and returns how many there were.
 func (c *Client) Del(ctx context.Context, keys ...string) (int64, error) {
-	args := []any{"DEL"}
-	for _, k := range keys {
-		args = append(args, k)
-	}
-	return Int(c.Do(ctx, args...))
+	return c.keysInt(ctx, "DEL", keys)
+}
+
+// keysInt runs a command of keys whose reply is an integer.
+func (c *Client) keysInt(ctx context.Context, name string, keys []string) (int64, error) {
+	_, rep, err := c.call(ctx, true, 1, func(b []byte) ([]byte, error) {
+		b = appendHeader(b, '*', 1+len(keys))
+		b = appendBulkString(b, name)
+		for _, k := range keys {
+			b = appendBulkString(b, k)
+		}
+		return b, nil
+	}, nil)
+	return Int(rep.v, err)
 }
 
 // Exists counts the keys that exist.
 func (c *Client) Exists(ctx context.Context, keys ...string) (int64, error) {
-	args := []any{"EXISTS"}
-	for _, k := range keys {
-		args = append(args, k)
-	}
-	return Int(c.Do(ctx, args...))
+	return c.keysInt(ctx, "EXISTS", keys)
 }
 
 // Expire sets a key's time to live, to the millisecond, reporting whether
@@ -170,11 +337,11 @@ func (c *Client) HSet(ctx context.Context, key string, fieldValues ...any) (int6
 
 // HGetAll returns a hash's fields and values.
 func (c *Client) HGetAll(ctx context.Context, key string) (map[string]string, error) {
-	v, err := c.Do(ctx, "HGETALL", key)
-	if err != nil {
-		return nil, err
+	rep, err := c.strings(ctx, parseStringMap, "HGETALL", key)
+	if err != nil || rep.typed {
+		return rep.m, err
 	}
-	return StringMap(v)
+	return StringMap(rep.v)
 }
 
 // String reads a reply as a string. Nil is ErrNil.
