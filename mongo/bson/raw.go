@@ -78,6 +78,12 @@ func (r Raw) validate(depth int) error {
 
 // each walks r's elements. The callback's values alias r.
 func (r Raw) each(fn func(key string, v RawValue) error) error {
+	return r.eachBytes(func(key []byte, v RawValue) error { return fn(string(key), v) })
+}
+
+// eachBytes walks r's elements, each key as the bytes of r it is, for a
+// caller that only looks a key up or copies it: it allocates nothing.
+func (r Raw) eachBytes(fn func(key []byte, v RawValue) error) error {
 	if len(r) < 5 {
 		return corrupt("%d bytes is short of a document", len(r))
 	}
@@ -88,7 +94,7 @@ func (r Raw) each(fn func(key string, v RawValue) error) error {
 		if end < 0 {
 			return corrupt("unterminated key")
 		}
-		key := string(b[1 : 1+end])
+		key := b[1 : 1+end : 1+end]
 		b = b[2+end:]
 		n, err := valueLength(t, b)
 		if err != nil {
@@ -100,6 +106,16 @@ func (r Raw) each(fn func(key string, v RawValue) error) error {
 		b = b[n:]
 	}
 	return nil
+}
+
+// count is how many elements r has, each checked as eachBytes checks it.
+func (r Raw) count() (int, error) {
+	n := 0
+	err := r.eachBytes(func([]byte, RawValue) error {
+		n++
+		return nil
+	})
+	return n, err
 }
 
 // valueLength is how many bytes of b a value of type t takes.
@@ -195,28 +211,45 @@ func (r Raw) LookupErr(keys ...string) (RawValue, error) {
 	if len(keys) == 0 {
 		return RawValue{}, ErrNotFound
 	}
-	var found RawValue
-	stop := errors.New("found")
-	err := r.each(func(k string, v RawValue) error {
-		if k == keys[0] {
-			found = v
-			return stop
+	for {
+		found, err := r.lookup(keys[0])
+		if err != nil {
+			return RawValue{}, err
 		}
-		return nil
-	})
-	if err != stop {
-		if err == nil {
-			err = ErrNotFound
+		if keys = keys[1:]; len(keys) == 0 {
+			return found, nil
 		}
-		return RawValue{}, err
+		if found.Type != TypeDocument && found.Type != TypeArray {
+			return RawValue{}, ErrNotFound
+		}
+		r = Raw(found.Data)
 	}
-	if len(keys) == 1 {
-		return found, nil
+}
+
+// lookup finds one key among r's elements, allocating nothing.
+func (r Raw) lookup(key string) (RawValue, error) {
+	if len(r) < 5 {
+		return RawValue{}, corrupt("%d bytes is short of a document", len(r))
 	}
-	if found.Type != TypeDocument && found.Type != TypeArray {
-		return RawValue{}, ErrNotFound
+	b := r[4 : len(r)-1]
+	for len(b) > 0 {
+		t := Type(b[0])
+		end := bytes.IndexByte(b[1:], 0)
+		if end < 0 {
+			return RawValue{}, corrupt("unterminated key")
+		}
+		k := b[1 : 1+end]
+		b = b[2+end:]
+		n, err := valueLength(t, b)
+		if err != nil {
+			return RawValue{}, fmt.Errorf("%w (field %q)", err, k)
+		}
+		if string(k) == key {
+			return RawValue{Type: t, Data: b[:n:n]}, nil
+		}
+		b = b[n:]
 	}
-	return Raw(found.Data).LookupErr(keys[1:]...)
+	return RawValue{}, ErrNotFound
 }
 
 // String renders r as relaxed extended JSON, for logs and errors.
