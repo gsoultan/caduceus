@@ -126,7 +126,7 @@ type shared struct {
 	mu sync.Mutex
 	// buf gathers the commands not yet written, and queue the calls whose
 	// replies are still to come, in the order they were appended.
-	buf    []byte
+	buf    cmdBuf
 	queue  []*call
 	head   int
 	kicked bool
@@ -163,7 +163,7 @@ func (e errUnsent) Error() string { return e.err.Error() }
 
 // enqueue appends what encode writes, the call's commands. Nothing is sent
 // if it fails.
-func (s *shared) enqueue(ctx context.Context, c *call, encode func([]byte) ([]byte, error)) error {
+func (s *shared) enqueue(ctx context.Context, c *call, encode func(*cmdBuf) error) error {
 	select {
 	case s.slots <- struct{}{}:
 	default:
@@ -182,15 +182,14 @@ func (s *shared) enqueue(ctx context.Context, c *call, encode func([]byte) ([]by
 		<-s.slots
 		return errUnsent{err}
 	}
-	start := len(s.buf)
-	var err error
-	if s.buf, err = encode(s.buf); err != nil {
-		s.buf = s.buf[:start]
+	start := len(s.buf.b)
+	if err := encode(&s.buf); err != nil {
+		s.buf.truncate(start)
 		s.mu.Unlock()
 		<-s.slots
 		return err
 	}
-	c.gen, c.start, c.end = s.gen, start, len(s.buf)
+	c.gen, c.start, c.end = s.gen, start, len(s.buf.b)
 	s.queue = append(s.queue, c)
 	wake := !s.kicked
 	s.kicked = true
@@ -205,7 +204,7 @@ func (s *shared) enqueue(ctx context.Context, c *call, encode func([]byte) ([]by
 }
 
 func (s *shared) writeLoop() {
-	var out []byte
+	var out cmdBuf
 	for {
 		select {
 		case <-s.kick:
@@ -213,19 +212,19 @@ func (s *shared) writeLoop() {
 			return
 		}
 		s.mu.Lock()
-		out, s.buf = s.buf, out[:0]
+		out, s.buf = s.buf, out
 		s.gen++
 		s.kicked = false
 		s.mu.Unlock()
-		if len(out) == 0 {
+		if len(out.b) == 0 {
 			continue
 		}
-		if _, err := s.conn.netConn.Write(out); err != nil {
+		err := out.writeTo(s.conn.netConn)
+		// Emptied whatever happened, to let go of the strings it held.
+		out.reset()
+		if err != nil {
 			s.stop(&ConnError{Err: err})
 			return
-		}
-		if cap(out) > 1<<20 {
-			out = nil
 		}
 	}
 }
@@ -337,7 +336,7 @@ func (s *shared) withdraw(c *call) bool {
 		i--
 	}
 	n := c.end - c.start
-	s.buf = append(s.buf[:c.start], s.buf[c.end:]...)
+	s.buf.cut(c.start, c.end)
 	for _, after := range s.queue[i+1:] {
 		after.start -= n
 		after.end -= n

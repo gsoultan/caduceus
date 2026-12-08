@@ -64,11 +64,11 @@ func BenchmarkReplyMap50(b *testing.B) {
 
 func BenchmarkAppendCommand(b *testing.B) {
 	args := []any{"HSET", "key:1", "field", 42, "other", []byte("value"), 1.5}
-	buf := make([]byte, 0, 256)
+	w := cmdBuf{b: make([]byte, 0, 256)}
 	b.ReportAllocs()
 	for b.Loop() {
-		var err error
-		if buf, err = appendCommand(buf[:0], args); err != nil {
+		w.reset()
+		if err := w.command(args); err != nil {
 			b.Fatal(err)
 		}
 	}

@@ -14,7 +14,7 @@ import (
 //
 // A Batch is not safe for concurrent use.
 type Batch struct {
-	buf []byte
+	buf cmdBuf
 	n   int
 	// dedicated is a command among them that needs a connection of its
 	// own.
@@ -31,10 +31,10 @@ func (b *Batch) Do(args ...any) {
 		b.err = errors.New("redis: an empty command")
 		return
 	}
-	start := len(b.buf)
-	var err error
-	if b.buf, err = appendCommand(b.buf, args); err != nil {
-		b.buf, b.err = b.buf[:start], err
+	start := len(b.buf.b)
+	if err := b.buf.command(args); err != nil {
+		b.buf.truncate(start)
+		b.err = err
 		return
 	}
 	b.dedicated = b.dedicated || dedicated(args)
@@ -50,7 +50,7 @@ func (b *Batch) Strings(args ...string) {
 		b.err = errors.New("redis: an empty command")
 		return
 	}
-	b.buf = appendStrings(b.buf, args...)
+	b.buf.strings(args...)
 	b.dedicated = b.dedicated || dedicatedName(args[0])
 	b.n++
 }
@@ -60,10 +60,8 @@ func (b *Batch) Len() int { return b.n }
 
 // Reset empties the batch, keeping its buffer.
 func (b *Batch) Reset() {
-	b.buf, b.n, b.dedicated, b.err = b.buf[:0], 0, false, nil
-	if cap(b.buf) > 1<<20 {
-		b.buf = nil
-	}
+	b.buf.reset()
+	b.n, b.dedicated, b.err = 0, false, nil
 }
 
 // Exec runs a batch's commands in one round trip and returns their replies,
@@ -77,7 +75,7 @@ func (c *Client) Exec(ctx context.Context, b *Batch) ([]any, error) {
 	if b.n == 0 {
 		return nil, nil
 	}
-	replies, rep, err := c.call(ctx, !b.dedicated, b.n, func(out []byte) ([]byte, error) { return append(out, b.buf...), nil }, nil)
+	replies, rep, err := c.call(ctx, !b.dedicated, b.n, func(w *cmdBuf) error { w.add(&b.buf); return nil }, nil)
 	if err == nil && b.n == 1 {
 		replies = []any{rep.v}
 	}

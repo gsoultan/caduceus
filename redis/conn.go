@@ -215,7 +215,7 @@ type Conn struct {
 	config   *Config
 	netConn  net.Conn
 	r        reader
-	wbuf     []byte
+	wbuf     cmdBuf
 	w        watcher
 	protocol int
 	broken   error
@@ -381,7 +381,7 @@ func (c *Conn) Do(ctx context.Context, args ...any) (any, error) {
 	if len(args) == 0 {
 		return nil, errors.New("redis: an empty command")
 	}
-	_, rep, err := c.roundTrip(ctx, 1, func(b []byte) ([]byte, error) { return appendCommand(b, args) }, nil)
+	_, rep, err := c.roundTrip(ctx, 1, func(w *cmdBuf) error { return w.command(args) }, nil)
 	if err != nil {
 		return nil, err
 	}
@@ -398,7 +398,7 @@ func (c *Conn) Pipeline(ctx context.Context, cmds [][]any) ([]any, error) {
 	if len(cmds) == 0 {
 		return nil, nil
 	}
-	replies, rep, err := c.roundTrip(ctx, len(cmds), func(b []byte) ([]byte, error) { return appendCommands(b, cmds) }, nil)
+	replies, rep, err := c.roundTrip(ctx, len(cmds), func(w *cmdBuf) error { return w.commands(cmds) }, nil)
 	if err == nil && len(cmds) == 1 {
 		replies = []any{rep.v}
 	}
@@ -408,22 +408,24 @@ func (c *Conn) Pipeline(ctx context.Context, cmds [][]any) ([]any, error) {
 // roundTrip writes what encode appends and reads want replies, with parse,
 // or reader.reply if parse is nil. One reply comes back alone, as rep;
 // more than one in replies, untyped.
-func (c *Conn) roundTrip(ctx context.Context, want int, encode func([]byte) ([]byte, error), parse parser) (replies []any, rep reply, err error) {
+func (c *Conn) roundTrip(ctx context.Context, want int, encode func(*cmdBuf) error, parse parser) (replies []any, rep reply, err error) {
 	if c.broken != nil {
 		return nil, rep, ErrClosed
 	}
-	if c.wbuf, err = encode(c.wbuf[:0]); err != nil {
+	c.wbuf.reset()
+	if err := encode(&c.wbuf); err != nil {
+		c.wbuf.reset()
 		return nil, rep, err
 	}
 	if err := c.w.start(ctx, c.netConn); err != nil {
+		c.wbuf.reset()
 		return nil, rep, err
 	}
 	defer c.w.finish(c.netConn)
-	if _, err := c.netConn.Write(c.wbuf); err != nil {
+	err = c.wbuf.writeTo(c.netConn)
+	c.wbuf.reset()
+	if err != nil {
 		return nil, rep, c.fail(err)
-	}
-	if cap(c.wbuf) > 1<<20 {
-		c.wbuf = nil
 	}
 	if parse == nil || want > 1 {
 		parse = parseAny

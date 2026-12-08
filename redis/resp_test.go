@@ -80,16 +80,19 @@ func TestHostileReplies(t *testing.T) {
 }
 
 func TestArgs(t *testing.T) {
-	b, err := appendCommand(nil, []any{"SET", []byte("k"), 42, uint8(7), 1.5, math.Inf(1), true, 3 * time.Second, time.Unix(5, 0)})
+	var w cmdBuf
+	err := w.command([]any{"SET", []byte("k"), 42, uint8(7), 1.5, math.Inf(1), true, 3 * time.Second, time.Unix(5, 0)})
 	if err != nil {
 		t.Fatal(err)
 	}
+	b := w.b
 	want := "*9\r\n$3\r\nSET\r\n$1\r\nk\r\n$2\r\n42\r\n$1\r\n7\r\n$3\r\n1.5\r\n$4\r\n+inf\r\n$1\r\n1\r\n$1\r\n3\r\n$1\r\n5\r\n"
 	if string(b) != want {
 		t.Errorf("got %q", b)
 	}
 	for _, bad := range []any{nil, struct{}{}, map[string]int{}} {
-		if _, err := appendCommand(nil, []any{"X", bad}); err == nil {
+		var w cmdBuf
+		if err := w.command([]any{"X", bad}); err == nil {
 			t.Errorf("%#v was sent", bad)
 		}
 	}
