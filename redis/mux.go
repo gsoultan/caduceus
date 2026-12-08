@@ -53,6 +53,11 @@ type call struct {
 	// caller, whichever comes first. An abandoned call is the reader's to
 	// recycle; an answered one the caller's.
 	state atomic.Int32
+	// fill is a GetCached miss, whose GET of fillKey is cached as it is
+	// read, if no invalidation came since fillGen; see readLoop.
+	fill    bool
+	fillKey string
+	fillGen uint64
 }
 
 const (
@@ -78,6 +83,7 @@ func newCall(want int, parse parser) *call {
 func (c *call) recycle() {
 	c.want, c.got = 0, 0
 	c.replies, c.rep, c.parse, c.err = nil, reply{}, nil, nil
+	c.fill, c.fillKey, c.fillGen = false, "", 0
 	c.state.Store(callWaiting)
 	calls.Put(c)
 }
@@ -145,10 +151,14 @@ type shared struct {
 	kick chan struct{}
 	quit chan struct{}
 	once sync.Once
+
+	// cache, if set, is the client-side cache whose keys the connection
+	// tracks: it fills it and passes on the server's invalidations.
+	cache *cache
 }
 
-func startShared(conn *Conn, wg *sync.WaitGroup) *shared {
-	s := &shared{conn: conn, kick: make(chan struct{}, 1), quit: make(chan struct{}), slots: make(chan struct{}, maxInflight)}
+func startShared(conn *Conn, wg *sync.WaitGroup, cache *cache) *shared {
+	s := &shared{conn: conn, kick: make(chan struct{}, 1), quit: make(chan struct{}), slots: make(chan struct{}, maxInflight), cache: cache}
 	wg.Add(2)
 	go func() { defer wg.Done(); s.writeLoop() }()
 	go func() { defer wg.Done(); s.readLoop() }()
@@ -264,9 +274,13 @@ func (s *shared) readLoop() {
 				s.stop(err)
 				return
 			}
-			if _, ok := v.(Push); !ok {
+			p, ok := v.(Push)
+			if !ok {
 				s.stop(&ConnError{Err: errors.New("a reply nothing asked for")})
 				return
+			}
+			if s.cache != nil {
+				s.cache.push(p)
 			}
 			continue
 		}
@@ -287,6 +301,29 @@ func (s *shared) readLoop() {
 			c.replies = append(c.replies, rep.v)
 		}
 		c.got++
+		if c.fill && s.cache != nil {
+			// A GetCached miss: its GET is cached once its PTTL is read,
+			// unless an invalidation came between the two.
+			switch c.got {
+			case 2:
+				c.fillGen = s.cache.generation(c.fillKey)
+			case 3:
+				var v string
+				missing := false
+				switch x := c.replies[1].(type) {
+				case string:
+					v = x
+				case nil:
+					missing = true
+				default:
+					// An error, or not a string: nothing to cache.
+					c.fill = false
+				}
+				if pttl, ok := c.replies[2].(int64); ok && c.fill {
+					s.cache.fill(c.fillKey, c.fillGen, v, missing, pttl)
+				}
+			}
+		}
 		complete := c.got == c.want
 		if complete {
 			s.answered++
@@ -319,6 +356,10 @@ func (s *shared) stop(err error) {
 	queue := s.queue[s.head:]
 	s.queue, s.head = nil, 0
 	s.mu.Unlock()
+	if s.cache != nil {
+		// The server's tracking of what was read here is gone with it.
+		s.cache.clear()
+	}
 	s.once.Do(func() {
 		close(s.quit)
 		s.conn.Close(context.Background())

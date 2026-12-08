@@ -11,6 +11,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	cadredis "github.com/gsoultan/caduceus/redis"
 	goredis "github.com/redis/go-redis/v9"
@@ -95,7 +96,7 @@ func redisClients(b *testing.B, poolSize int) []redisClient {
 			bytes: n,
 			get:   c.Get,
 			set: func(ctx context.Context, key, value string) error {
-				return c.Set(ctx, key, value, 0)
+				return c.SetString(ctx, key, value, 0)
 			},
 			pipe: func(ctx context.Context, keys []string, value string) error {
 				batch.Reset()
@@ -115,21 +116,7 @@ func redisClients(b *testing.B, poolSize int) []redisClient {
 			},
 			hgetall: c.HGetAll,
 			mget: func(ctx context.Context, keys []string) ([]string, error) {
-				args := make([]any, 0, len(keys)+1)
-				args = append(args, "MGET")
-				for _, k := range keys {
-					args = append(args, k)
-				}
-				v, err := c.Do(ctx, args...)
-				if err != nil {
-					return nil, err
-				}
-				items := v.([]any)
-				out := make([]string, len(items))
-				for i, x := range items {
-					out[i], _ = x.(string)
-				}
-				return out, nil
+				return c.MGet(ctx, keys...)
 			},
 		})
 	}
@@ -429,6 +416,119 @@ func BenchmarkRedisGetParallel(b *testing.B) {
 		b.RunParallel(func(pb *testing.PB) {
 			for pb.Next() {
 				if v, err := c.get(ctx, key); err != nil || len(v) != 64 {
+					b.Error(v, err)
+					return
+				}
+			}
+		})
+	})
+}
+
+// cachedClients are caduceus and rueidis with client-side caching on, and
+// go-redis, which has none, reading as it does without.
+func cachedClients(b *testing.B) []redisClient {
+	b.Helper()
+	u := os.Getenv("REDIS_URL")
+	if u == "" {
+		b.Skip("REDIS_URL not set")
+	}
+	var clients []redisClient
+	{
+		n := new(atomic.Int64)
+		config, err := cadredis.ParseConfig(u)
+		if err != nil {
+			b.Fatal(err)
+		}
+		config.CacheSize = 64 << 20
+		config.DialContext = func(ctx context.Context, network, addr string) (net.Conn, error) {
+			c, err := (&net.Dialer{}).DialContext(ctx, network, addr)
+			if err != nil {
+				return nil, err
+			}
+			return countingConn{c, n}, nil
+		}
+		c, err := cadredis.NewClient(config)
+		if err != nil {
+			b.Fatal(err)
+		}
+		b.Cleanup(c.Close)
+		clients = append(clients, redisClient{name: "caduceus", bytes: n, get: c.GetCached,
+			set: func(ctx context.Context, key, value string) error { return c.SetString(ctx, key, value, 0) }})
+	}
+	for _, c := range redisClients(b, 16) {
+		if c.name == "go-redis" {
+			clients = append(clients, c)
+		}
+	}
+	{
+		n := new(atomic.Int64)
+		opts, err := rueidis.ParseURL(u)
+		if err != nil {
+			b.Fatal(err)
+		}
+		opts.CacheSizeEachConn = 64 << 20
+		opts.DialCtxFn = func(ctx context.Context, addr string, d *net.Dialer, _ *tls.Config) (net.Conn, error) {
+			c, err := d.DialContext(ctx, "tcp", addr)
+			if err != nil {
+				return nil, err
+			}
+			return countingConn{c, n}, nil
+		}
+		c, err := rueidis.NewClient(opts)
+		if err != nil {
+			b.Fatal(err)
+		}
+		b.Cleanup(c.Close)
+		clients = append(clients, redisClient{name: "rueidis", bytes: n,
+			get: func(ctx context.Context, key string) (string, error) {
+				return c.DoCache(ctx, c.B().Get().Key(key).Cache(), time.Minute).ToString()
+			},
+			set: func(ctx context.Context, key, value string) error {
+				return c.Do(ctx, c.B().Set().Key(key).Value(value).Build()).Error()
+			}})
+	}
+	return clients
+}
+
+func benchCached(b *testing.B, run func(b *testing.B, ctx context.Context, c redisClient)) {
+	const key = "caduceus:bench:cached"
+	for _, c := range cachedClients(b) {
+		b.Run(c.name, func(b *testing.B) {
+			ctx := context.Background()
+			if err := c.set(ctx, key, strings.Repeat("v", 64)); err != nil {
+				b.Fatal(err)
+			}
+			start, cpu, clientCPU := c.bytes.Load(), serverCPU(b), processCPU()
+			b.ReportAllocs()
+			b.ResetTimer()
+			run(b, ctx, c)
+			b.StopTimer()
+			b.ReportMetric(float64(processCPU()-clientCPU)/float64(b.N), "client-ns/op")
+			reportNet(b, c.bytes, start)
+			b.ReportMetric((serverCPU(b)-cpu)*1e9/float64(b.N), "server-ns/op")
+		})
+	}
+}
+
+// BenchmarkRedisGetCached reads one key again and again, from the
+// client-side cache where the client has one.
+func BenchmarkRedisGetCached(b *testing.B) {
+	benchCached(b, func(b *testing.B, ctx context.Context, c redisClient) {
+		for range b.N {
+			if v, err := c.get(ctx, "caduceus:bench:cached"); err != nil || len(v) != 64 {
+				b.Fatal(v, err)
+			}
+		}
+	})
+}
+
+// BenchmarkRedisGetCachedParallel is the same from many goroutines.
+func BenchmarkRedisGetCachedParallel(b *testing.B) {
+	benchCached(b, func(b *testing.B, ctx context.Context, c redisClient) {
+		b.SetParallelism(8)
+		b.RunParallel(func(pb *testing.PB) {
+			for pb.Next() {
+				if v, err := c.get(ctx, "caduceus:bench:cached"); err != nil || len(v) != 64 {
 					b.Error(v, err)
 					return
 				}

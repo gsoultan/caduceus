@@ -54,6 +54,15 @@ type Config struct {
 	// see Client. Zero means 2, and a negative number shares none: every
 	// command then takes a connection of its own from the pool.
 	Multiplex int
+	// CacheSize, if positive, turns on client-side caching of the values
+	// Client.GetCached reads, keeping this many bytes of them at most: a
+	// value read again comes from the client's memory, with no round trip,
+	// until the server says it changed. It needs RESP3 and shared
+	// connections; without them GetCached is Get.
+	CacheSize int
+	// CacheTTL bounds how long a cached value is served, besides its key's
+	// own time to live; zero means a minute.
+	CacheTTL time.Duration
 	// Limits are the pool's, which serves commands that cannot share a
 	// connection, WithConn, and every command when Multiplex is negative.
 	Limits connpool.Limits
@@ -65,7 +74,8 @@ type Config struct {
 //
 // rediss:// is TLS, and unix:///path/to/redis.sock?db=0 a Unix socket. The
 // options are db, protocol, multiplex, client_name, connect_timeout, tls
-// (insecure to skip checking the certificate), and the pool_* options.
+// (insecure to skip checking the certificate), cache_size (bytes) and
+// cache_ttl, and the pool_* options.
 func ParseConfig(connString string) (*Config, error) {
 	scheme, rest, ok := strings.Cut(connString, "://")
 	if !ok {
@@ -176,6 +186,18 @@ func ParseConfig(connString string) (*Config, error) {
 				return nil, fmt.Errorf("%w: a client name has no spaces", ErrInvalidConnString)
 			}
 			c.ClientName = v
+		case "cache_size":
+			n, err := strconv.Atoi(v)
+			if err != nil || n < 0 {
+				return nil, fmt.Errorf("%w: invalid cache_size", ErrInvalidConnString)
+			}
+			c.CacheSize = n
+		case "cache_ttl":
+			d, err := time.ParseDuration(v)
+			if err != nil || d < 0 {
+				return nil, fmt.Errorf("%w: invalid cache_ttl", ErrInvalidConnString)
+			}
+			c.CacheTTL = d
 		case "connect_timeout", "dial_timeout":
 			d, err := time.ParseDuration(v)
 			if err != nil {

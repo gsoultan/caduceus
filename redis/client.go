@@ -39,6 +39,10 @@ type Client struct {
 	// connection, which answers it without passing it between goroutines;
 	// with others about, it shares.
 	busy atomic.Int32
+	// cache is the client-side cache, nil when Config.CacheSize turns it
+	// off; cacheOff is set once a connection could not track keys for it.
+	cache    *cache
+	cacheOff atomic.Bool
 }
 
 // NewClient makes a client. It connects as commands need connections.
@@ -57,6 +61,13 @@ func NewClient(config *Config) (*Client, error) {
 		c.shared = make([]atomic.Pointer[shared], defaultMultiplex)
 	case n > 0:
 		c.shared = make([]atomic.Pointer[shared], n)
+	}
+	if cfg.CacheSize > 0 && c.shared != nil {
+		ttl := cfg.CacheTTL
+		if ttl == 0 {
+			ttl = time.Minute
+		}
+		c.cache = newCache(cfg.CacheSize, ttl)
 	}
 	c.pool = connpool.New(connpool.Config[*Conn]{
 		Connect: func(ctx context.Context) (*Conn, error) { return Connect(ctx, c.config) },
@@ -129,7 +140,25 @@ func (c *Client) sharedConn(ctx context.Context) (*shared, error) {
 	if err != nil {
 		return nil, err
 	}
-	s := startShared(conn, &c.wg)
+	var tracked *cache
+	if c.cache != nil && !c.cacheOff.Load() {
+		if conn.Protocol() == 3 {
+			_, err = conn.Do(ctx, "CLIENT", "TRACKING", "ON", "OPTIN")
+		}
+		var e *Error
+		switch {
+		case conn.Protocol() != 3 || errors.As(err, &e):
+			// RESP2 has no push messages to invalidate with, and a server
+			// before Redis 6 no tracking: GetCached is Get.
+			c.cacheOff.Store(true)
+		case err != nil:
+			conn.Close(context.Background())
+			return nil, err
+		default:
+			tracked = c.cache
+		}
+	}
+	s := startShared(conn, &c.wg, tracked)
 	c.shared[i].Store(s)
 	return s, nil
 }
@@ -257,6 +286,79 @@ func (c *Client) Stat() *connpool.Stat { return c.pool.Stat() }
 // expected.
 var ErrNil = errors.New("redis: nil")
 
+// GetCached is Get, served from the client-side cache when Config.CacheSize
+// turns it on: a value read once is read again from the client's memory,
+// with no round trip, until the server says it changed, expired or was
+// evicted, the cache's CacheTTL passes, or room is needed. A key that does
+// not exist is cached as ErrNil.
+func (c *Client) GetCached(ctx context.Context, key string) (string, error) {
+	ca := c.cache
+	if ca == nil || c.cacheOff.Load() {
+		return c.Get(ctx, key)
+	}
+	if e, ok := ca.get(key); ok {
+		if e.missing {
+			return "", ErrNil
+		}
+		return e.value, nil
+	}
+	replies, err := c.fill(ctx, key)
+	if err != nil {
+		return "", err
+	}
+	for _, r := range replies {
+		if e, ok := r.(*Error); ok {
+			return "", e
+		}
+	}
+	return String(replies[1])
+}
+
+// fill reads key for the cache, on a shared connection, which tracks it:
+// CLIENT CACHING YES, GET and PTTL, which the connection's reader caches as
+// it reads them; see shared.readLoop.
+func (c *Client) fill(ctx context.Context, key string) ([]any, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	c.busy.Add(1)
+	defer c.busy.Add(-1)
+	for retried := false; ; retried = true {
+		if c.closed.Load() {
+			return nil, ErrClosed
+		}
+		s, err := c.sharedConn(ctx)
+		if err != nil {
+			return nil, err
+		}
+		if s.cache == nil {
+			// The connection could not track keys.
+			v, err := c.Get(ctx, key)
+			return []any{"OK", v, int64(-1)}, err
+		}
+		cl := newCall(3, nil)
+		cl.fill, cl.fillKey = true, key
+		if err := s.enqueue(ctx, cl, func(w *cmdBuf) error {
+			w.strings("CLIENT", "CACHING", "YES")
+			w.strings("GET", key)
+			w.strings("PTTL", key)
+			return nil
+		}); err != nil {
+			cl.recycle()
+			var unsent errUnsent
+			if errors.As(err, &unsent) {
+				if !retried {
+					continue
+				}
+				return nil, unsent.err
+			}
+			return nil, err
+		}
+		replies, _, err := cl.wait(ctx, s)
+		return replies, err
+	}
+}
+
 // Get returns a string key's value, or ErrNil.
 func (c *Client) Get(ctx context.Context, key string) (string, error) {
 	rep, err := c.strings(ctx, parseString, "GET", key)
@@ -293,6 +395,59 @@ func (c *Client) Set(ctx context.Context, key string, value any, ttl time.Durati
 		}
 	}
 	return err
+}
+
+// SetString is Set for a string value, which, not boxed into an interface,
+// costs no allocation. A value of 64 KiB or more is sent from where it lies,
+// not copied.
+func (c *Client) SetString(ctx context.Context, key, value string, ttl time.Duration) error {
+	_, rep, err := c.call(ctx, true, 1, func(w *cmdBuf) error {
+		n := 3
+		if ttl > 0 {
+			n = 5
+		}
+		w.b = appendHeader(w.b, '*', n)
+		w.b = appendBulkString(w.b, "SET")
+		w.bulkString(key)
+		w.value(value)
+		if ttl > 0 {
+			var scratch [20]byte
+			w.b = appendBulkString(w.b, "PX")
+			w.b = appendBulk(w.b, strconv.AppendInt(scratch[:0], int64(ttl/time.Millisecond), 10))
+		}
+		return nil
+	}, nil)
+	if err == nil {
+		if e, ok := rep.v.(*Error); ok {
+			return e
+		}
+	}
+	return err
+}
+
+// MGet returns the values of keys, in order, a key that does not exist, or
+// is not a string, as an empty string; Do("MGET", ...) tells them apart.
+// The values share a few allocations rather than one each, so one of them
+// kept keeps the memory of the others it shares with.
+func (c *Client) MGet(ctx context.Context, keys ...string) ([]string, error) {
+	if len(keys) == 0 {
+		return nil, errors.New("redis: MGet needs a key")
+	}
+	_, rep, err := c.call(ctx, true, 1, func(w *cmdBuf) error {
+		w.b = appendHeader(w.b, '*', 1+len(keys))
+		w.b = appendBulkString(w.b, "MGET")
+		for _, k := range keys {
+			w.bulkString(k)
+		}
+		return nil
+	}, parseStringSlice)
+	if err != nil || rep.typed {
+		return rep.ss, err
+	}
+	if e, ok := rep.v.(*Error); ok {
+		return nil, e
+	}
+	return nil, fmt.Errorf("redis: a %T reply to MGET", rep.v)
 }
 
 // Del deletes keys and returns how many there were.
@@ -334,7 +489,8 @@ func (c *Client) HSet(ctx context.Context, key string, fieldValues ...any) (int6
 	return Int(c.Do(ctx, append([]any{"HSET", key}, fieldValues...)...))
 }
 
-// HGetAll returns a hash's fields and values.
+// HGetAll returns a hash's fields and values. They share a few allocations
+// rather than one each, as MGet's do.
 func (c *Client) HGetAll(ctx context.Context, key string) (map[string]string, error) {
 	rep, err := c.strings(ctx, parseStringMap, "HGETALL", key)
 	if err != nil || rep.typed {

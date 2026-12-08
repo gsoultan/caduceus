@@ -110,19 +110,26 @@ func (w *cmdBuf) bulkString(s string) {
 // value's contents escape anyway.
 func (w *cmdBuf) arg(arg any) error {
 	if s, ok := arg.(string); ok {
-		if len(s) < bigArg {
-			w.b = appendBulkString(w.b, s)
-			return nil
-		}
-		w.b = appendHeader(w.b, '$', len(s))
-		w.b = append(w.b, s[:bigHead]...)
-		w.big = append(w.big, bigRef{at: len(w.b), s: s[bigHead:]})
-		w.b = append(w.b, '\r', '\n')
+		w.value(s)
 		return nil
 	}
 	var err error
 	w.b, err = appendArg(w.b, arg)
 	return err
+}
+
+// value writes s as a bulk string, left where it lies if it is large: s
+// escapes, so it is for values, not for keys a caller may build on the
+// stack.
+func (w *cmdBuf) value(s string) {
+	if len(s) < bigArg {
+		w.b = appendBulkString(w.b, s)
+		return
+	}
+	w.b = appendHeader(w.b, '$', len(s))
+	w.b = append(w.b, s[:bigHead]...)
+	w.big = append(w.big, bigRef{at: len(w.b), s: s[bigHead:]})
+	w.b = append(w.b, '\r', '\n')
 }
 
 // command writes a command as an array of bulk strings.
@@ -562,6 +569,7 @@ type reply struct {
 	v     any
 	s     string
 	m     map[string]string
+	ss    []string
 	typed bool
 }
 
@@ -633,18 +641,129 @@ func parseStringMap(r *reader) (reply, error) {
 	}
 	r.elements += int(2 * n)
 	m := make(map[string]string, min(n, 1024))
+	a := r.newArena()
 	for range n {
-		k, err := r.stringElem()
+		k, _, err := r.arenaString(&a)
 		if err != nil {
 			return reply{}, err
 		}
-		v, err := r.stringElem()
+		v, _, err := r.arenaString(&a)
 		if err != nil {
 			return reply{}, err
 		}
 		m[k] = v
 	}
 	return reply{m: m, typed: true}, nil
+}
+
+// parseStringSlice reads an array reply into ss, a nil element as an
+// empty string; anything else it leaves in v.
+func parseStringSlice(r *reader) (reply, error) {
+	r.elements = 0
+	line, err := r.line()
+	if err != nil {
+		return reply{}, err
+	}
+	if len(line) == 0 || line[0] != '*' {
+		v, err := r.valueOf(line, 0)
+		return reply{v: v}, err
+	}
+	n, err := parseInt(line[1:])
+	if err != nil {
+		return reply{}, err
+	}
+	if n == -1 {
+		return reply{typed: true}, nil
+	}
+	if n < 0 || n > maxElements {
+		return reply{}, fmt.Errorf("%w: an aggregate of %d elements", ErrProtocol, n)
+	}
+	r.elements += int(n)
+	ss := make([]string, n)
+	a := r.newArena()
+	for i := range ss {
+		if ss[i], _, err = r.arenaString(&a); err != nil {
+			return reply{}, err
+		}
+	}
+	return reply{ss: ss, typed: true}, nil
+}
+
+// arena hands out the bytes of an aggregate's strings from a few
+// allocations instead of one each. A chunk that runs out is not grown but
+// followed by another, so the strings already made stay where they are. A
+// string of an aggregate keeps its chunk, the size of the aggregate at
+// most, from being collected.
+type arena struct{ buf []byte }
+
+// newArena makes an arena whose first chunk is what the read buffer holds,
+// up to 16 KiB: the whole aggregate, give or take the protocol, when it has
+// all arrived and is small.
+func (r *reader) newArena() arena {
+	return arena{buf: make([]byte, 0, min(max(r.r.Buffered(), 64), 16<<10))}
+}
+
+// take returns n bytes of a.
+func (a *arena) take(n int) []byte {
+	if cap(a.buf)-len(a.buf) < n {
+		a.buf = make([]byte, 0, max(n, min(2*cap(a.buf), maxLine)))
+	}
+	start := len(a.buf)
+	a.buf = a.buf[:start+n]
+	return a.buf[start : start+n : start+n]
+}
+
+// arenaString reads an element of an aggregate as a string, its bytes from
+// a, reporting whether it was nil. A string larger than the read buffer
+// gets memory of its own; anything that is not a string, what stringElem
+// makes of it.
+func (r *reader) arenaString(a *arena) (string, bool, error) {
+	line, err := r.line()
+	if err != nil {
+		return "", false, err
+	}
+	if len(line) > 0 {
+		switch line[0] {
+		case '+':
+			b := a.take(len(line) - 1)
+			copy(b, line[1:])
+			return unsafe.String(unsafe.SliceData(b), len(b)), false, nil
+		case '$':
+			n, err := parseInt(line[1:])
+			if err != nil {
+				return "", false, err
+			}
+			if n < 0 {
+				return "", true, nil
+			}
+			if n > MaxBulkLen {
+				return "", false, fmt.Errorf("%w: a bulk string of %d bytes", ErrProtocol, n)
+			}
+			if int(n)+2 > r.r.Size() {
+				s, err := r.bulk(int(n))
+				return s, false, err
+			}
+			p, err := r.r.Peek(int(n) + 2)
+			if err != nil {
+				return "", false, err
+			}
+			if p[n] != '\r' || p[n+1] != '\n' {
+				return "", false, fmt.Errorf("%w: a bulk string without CRLF", ErrProtocol)
+			}
+			if n == 0 {
+				_, _ = r.r.Discard(2)
+				return "", false, nil
+			}
+			b := a.take(int(n))
+			copy(b, p)
+			_, _ = r.r.Discard(int(n) + 2)
+			return unsafe.String(unsafe.SliceData(b), len(b)), false, nil
+		case '_':
+			return "", true, nil
+		}
+	}
+	s, err := r.stringOf(line)
+	return s, false, err
 }
 
 // stringElem reads an element of an aggregate as a string.
@@ -671,12 +790,17 @@ func (r *reader) stringElem() (string, error) {
 			return r.bulk(int(n))
 		}
 	}
+	return r.stringOf(line)
+}
+
+// stringOf reads the element whose first line is line, which is not a
+// string, as one: what it is, rather than give up on the connection
+// mid-reply.
+func (r *reader) stringOf(line []byte) (string, error) {
 	v, err := r.valueOf(line, 1)
 	if err != nil {
 		return "", err
 	}
-	// Not a string: say what it is rather than give up on the connection
-	// mid-reply.
 	switch v := v.(type) {
 	case nil:
 		return "", nil

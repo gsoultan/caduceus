@@ -235,7 +235,7 @@ func FuzzReply(f *testing.F) {
 			StringMap(v)
 		}
 		// The typed readers take the same input without panicking.
-		for _, parse := range []parser{parseString, parseStringMap} {
+		for _, parse := range []parser{parseString, parseStringMap, parseStringSlice} {
 			r := reader{r: bufio.NewReaderSize(strings.NewReader(s), 64)}
 			for range 4 {
 				if _, err := parse(&r); err != nil {
