@@ -92,16 +92,18 @@ func (p *PubSub) send(ctx context.Context, kind string, names []string) error {
 	if c.broken != nil {
 		return ErrClosed
 	}
-	c.wbuf = appendHeader(c.wbuf[:0], '*', 1+len(names))
-	c.wbuf = appendBulkString(c.wbuf, kind)
+	c.wbuf.reset()
+	c.wbuf.b = appendHeader(c.wbuf.b, '*', 1+len(names))
+	c.wbuf.bulkString(kind)
 	for _, n := range names {
-		c.wbuf = appendBulkString(c.wbuf, n)
+		c.wbuf.bulkString(n)
 	}
+	defer c.wbuf.reset()
 	if err := c.w.start(ctx, c.netConn); err != nil {
 		return err
 	}
 	defer c.w.finish(c.netConn)
-	if _, err := c.netConn.Write(c.wbuf); err != nil {
+	if err := c.wbuf.writeTo(c.netConn); err != nil {
 		return c.fail(err)
 	}
 	return nil

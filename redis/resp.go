@@ -8,9 +8,11 @@ import (
 	"fmt"
 	"math"
 	"math/big"
+	"net"
+	"slices"
 	"strconv"
-	"strings"
 	"time"
+	"unsafe"
 )
 
 // Limits on what a reply may hold, so that a hostile or broken server
@@ -68,42 +70,161 @@ type Verbatim struct {
 	Text   string
 }
 
-// appendCommand writes a command as an array of bulk strings.
-func appendCommand(b []byte, args []any) ([]byte, error) {
-	b = append(b, '*')
-	b = strconv.AppendInt(b, int64(len(args)), 10)
-	b = append(b, '\r', '\n')
-	for i, arg := range args {
-		var err error
-		if b, err = appendArg(b, arg); err != nil {
-			return b, fmt.Errorf("redis: argument %d: %w", i, err)
-		}
-	}
-	return b, nil
+// bigArg is the length from which a string argument is sent from where it
+// lies rather than copied into the command buffer: copying a large value,
+// into memory that may first have to be grown, costs more than the system
+// calls that writing it apart takes.
+const bigArg = 64 << 10
+
+// bigHead is how much of a large string is copied after all, to go out
+// with the commands before it: a header sent alone costs a packet, and the
+// server a read, of its own, which shows on every large write. Redis reads
+// a query 16 KiB at a time.
+const bigHead = 16 << 10
+
+// cmdBuf is encoded commands: their bytes in b, save for large string
+// arguments, which past their first bigHead bytes are sent from where they
+// lie, each at its offset in b; see arg. Only strings are left in place: a
+// []byte could be changed by its caller while a shared connection still
+// writes it.
+type cmdBuf struct {
+	b   []byte
+	big []bigRef
 }
 
-// appendCommands writes commands one after another.
-func appendCommands(b []byte, cmds [][]any) ([]byte, error) {
+// bigRef is a string sent between b[:at] and b[at:].
+type bigRef struct {
+	at int
+	s  string
+}
+
+// bulkString writes s as a bulk string, copied.
+func (w *cmdBuf) bulkString(s string) {
+	w.b = appendBulkString(w.b, s)
+}
+
+// arg writes one argument, as appendArg does, leaving a large string where
+// it lies. Only an argument given as an interface value is left so: one of
+// a string parameter would escape for being held, and with it every key a
+// caller builds, which Go could have kept on the stack. An interface
+// value's contents escape anyway.
+func (w *cmdBuf) arg(arg any) error {
+	if s, ok := arg.(string); ok {
+		if len(s) < bigArg {
+			w.b = appendBulkString(w.b, s)
+			return nil
+		}
+		w.b = appendHeader(w.b, '$', len(s))
+		w.b = append(w.b, s[:bigHead]...)
+		w.big = append(w.big, bigRef{at: len(w.b), s: s[bigHead:]})
+		w.b = append(w.b, '\r', '\n')
+		return nil
+	}
+	var err error
+	w.b, err = appendArg(w.b, arg)
+	return err
+}
+
+// command writes a command as an array of bulk strings.
+func (w *cmdBuf) command(args []any) error {
+	w.b = appendHeader(w.b, '*', len(args))
+	for i, arg := range args {
+		if err := w.arg(arg); err != nil {
+			return fmt.Errorf("redis: argument %d: %w", i, err)
+		}
+	}
+	return nil
+}
+
+// commands writes commands one after another.
+func (w *cmdBuf) commands(cmds [][]any) error {
 	for _, cmd := range cmds {
 		if len(cmd) == 0 {
-			return b, errors.New("redis: an empty command")
+			return errors.New("redis: an empty command")
 		}
-		var err error
-		if b, err = appendCommand(b, cmd); err != nil {
-			return b, err
+		if err := w.command(cmd); err != nil {
+			return err
 		}
 	}
-	return b, nil
+	return nil
 }
 
-// appendStrings writes a command whose arguments are all strings, with no
+// strings writes a command whose arguments are all strings, with no
 // interface values to box.
-func appendStrings(b []byte, args ...string) []byte {
-	b = appendHeader(b, '*', len(args))
+func (w *cmdBuf) strings(args ...string) {
+	w.b = appendHeader(w.b, '*', len(args))
 	for _, a := range args {
-		b = appendBulkString(b, a)
+		w.bulkString(a)
 	}
-	return b
+}
+
+// add appends what o holds.
+func (w *cmdBuf) add(o *cmdBuf) {
+	base := len(w.b)
+	w.b = append(w.b, o.b...)
+	for _, r := range o.big {
+		w.big = append(w.big, bigRef{at: base + r.at, s: r.s})
+	}
+}
+
+// truncate drops what was written from n on.
+func (w *cmdBuf) truncate(n int) {
+	w.b = w.b[:n]
+	for len(w.big) > 0 && w.big[len(w.big)-1].at >= n {
+		w.big[len(w.big)-1] = bigRef{}
+		w.big = w.big[:len(w.big)-1]
+	}
+}
+
+// cut takes out what was written from start up to end, moving up what
+// follows.
+func (w *cmdBuf) cut(start, end int) {
+	w.b = append(w.b[:start], w.b[end:]...)
+	kept := w.big[:0]
+	for _, r := range w.big {
+		switch {
+		case r.at < start:
+			kept = append(kept, r)
+		case r.at >= end:
+			kept = append(kept, bigRef{at: r.at - (end - start), s: r.s})
+		}
+	}
+	clear(w.big[len(kept):])
+	w.big = kept
+}
+
+// reset empties w, giving up a buffer grown past 1 MiB, and the strings it
+// held on to.
+func (w *cmdBuf) reset() {
+	w.b = w.b[:0]
+	if cap(w.b) > 1<<20 {
+		w.b = nil
+	}
+	clear(w.big)
+	w.big = w.big[:0]
+}
+
+// writeTo writes the commands to conn: in one write, or, around each large
+// string, in pieces.
+func (w *cmdBuf) writeTo(conn net.Conn) error {
+	if len(w.big) == 0 {
+		_, err := conn.Write(w.b)
+		return err
+	}
+	off := 0
+	for _, r := range w.big {
+		// A string's header and head come before it, so no piece is
+		// empty.
+		if _, err := conn.Write(w.b[off:r.at]); err != nil {
+			return err
+		}
+		if _, err := conn.Write(unsafe.Slice(unsafe.StringData(r.s), len(r.s))); err != nil {
+			return err
+		}
+		off = r.at
+	}
+	_, err := conn.Write(w.b[off:])
+	return err
 }
 
 func appendHeader(b []byte, kind byte, n int) []byte {
@@ -368,11 +489,18 @@ func (r *reader) valueOf(line []byte, depth int) (any, error) {
 	return nil, fmt.Errorf("%w: unknown reply type %q", ErrProtocol, kind)
 }
 
+// bulkTrusted is how much of a bulk string's announced length is
+// allocated before any of it arrives. A longer string grows as its data
+// does, so that a server announcing MaxBulkLen and sending nothing costs
+// no more than this.
+const bulkTrusted = 16 << 20
+
 // bulk reads n bytes and the CRLF after them as a string. A string that
-// fits the read buffer is copied once, straight out of it; a longer one
-// grows as data arrives rather than trusting n up front.
+// fits the read buffer is copied once, straight out of it. A longer one is
+// read into memory of its own: what the buffer holds is copied, and the
+// rest read from the socket straight into place, so that a large value
+// costs one allocation and no copy beyond the kernel's.
 func (r *reader) bulk(n int) (string, error) {
-	var s string
 	if n+2 <= r.r.Size() {
 		b, err := r.r.Peek(n + 2)
 		if err != nil {
@@ -381,40 +509,34 @@ func (r *reader) bulk(n int) (string, error) {
 		if b[n] != '\r' || b[n+1] != '\n' {
 			return "", fmt.Errorf("%w: a bulk string without CRLF", ErrProtocol)
 		}
-		s = string(b[:n])
+		s := string(b[:n])
 		_, _ = r.r.Discard(n + 2)
 		return s, nil
 	}
-	var sb strings.Builder
-	sb.Grow(min(n, 64<<10))
-	for sb.Len() < n {
-		chunk, err := r.r.Peek(min(n-sb.Len(), r.r.Size()))
-		if len(chunk) == 0 && err != nil {
+	buf := make([]byte, 0, min(n, bulkTrusted))
+	for len(buf) < n {
+		if len(buf) == cap(buf) {
+			// Past what was trusted up front: double, as data arrives.
+			buf = slices.Grow(buf, min(n-len(buf), cap(buf)))
+		}
+		// bufio hands over what it holds, then reads a request as large
+		// as its buffer or larger straight into p.
+		m, err := r.r.Read(buf[len(buf):min(cap(buf), n)])
+		buf = buf[:len(buf)+m]
+		if err != nil && len(buf) < n {
 			return "", err
 		}
-		sb.Write(chunk)
-		_, _ = r.r.Discard(len(chunk))
 	}
-	var crlf [2]byte
-	if _, err := readFull(r.r, crlf[:]); err != nil {
+	crlf, err := r.r.Peek(2)
+	if err != nil {
 		return "", err
 	}
-	if crlf != [2]byte{'\r', '\n'} {
+	if crlf[0] != '\r' || crlf[1] != '\n' {
 		return "", fmt.Errorf("%w: a bulk string without CRLF", ErrProtocol)
 	}
-	return sb.String(), nil
-}
-
-func readFull(r *bufio.Reader, b []byte) (int, error) {
-	n := 0
-	for n < len(b) {
-		m, err := r.Read(b[n:])
-		n += m
-		if err != nil {
-			return n, err
-		}
-	}
-	return n, nil
+	_, _ = r.r.Discard(2)
+	// buf is never written again: it becomes the string, without a copy.
+	return unsafe.String(unsafe.SliceData(buf), n), nil
 }
 
 func keyString(k any) string {

@@ -137,7 +137,7 @@ func (c *Client) sharedConn(ctx context.Context) (*shared, error) {
 // call runs a round trip: what encode writes, want replies read with parse
 // (reader.reply if nil). One reply comes back as rep; more in replies.
 // shareable says the commands may go on a shared connection.
-func (c *Client) call(ctx context.Context, shareable bool, want int, encode func([]byte) ([]byte, error), parse parser) (replies []any, rep reply, err error) {
+func (c *Client) call(ctx context.Context, shareable bool, want int, encode func(*cmdBuf) error, parse parser) (replies []any, rep reply, err error) {
 	alone := c.busy.Add(1) == 1
 	defer c.busy.Add(-1)
 	if !shareable || alone || c.shared == nil {
@@ -182,7 +182,7 @@ func (c *Client) Do(ctx context.Context, args ...any) (any, error) {
 	if len(args) == 0 {
 		return nil, errors.New("redis: an empty command")
 	}
-	_, rep, err := c.call(ctx, !dedicated(args), 1, func(b []byte) ([]byte, error) { return appendCommand(b, args) }, nil)
+	_, rep, err := c.call(ctx, !dedicated(args), 1, func(w *cmdBuf) error { return w.command(args) }, nil)
 	if err != nil {
 		return nil, err
 	}
@@ -206,7 +206,7 @@ func (c *Client) Pipeline(ctx context.Context, cmds [][]any) ([]any, error) {
 			shareable = false
 		}
 	}
-	replies, rep, err := c.call(ctx, shareable, len(cmds), func(b []byte) ([]byte, error) { return appendCommands(b, cmds) }, nil)
+	replies, rep, err := c.call(ctx, shareable, len(cmds), func(w *cmdBuf) error { return w.commands(cmds) }, nil)
 	if err == nil && len(cmds) == 1 {
 		replies = []any{rep.v}
 	}
@@ -227,7 +227,7 @@ func (c *Client) WithConn(ctx context.Context, fn func(*Conn) error) error {
 
 // strings runs a command of string arguments, reading its reply with parse.
 func (c *Client) strings(ctx context.Context, parse parser, args ...string) (reply, error) {
-	_, rep, err := c.call(ctx, true, 1, func(b []byte) ([]byte, error) { return appendStrings(b, args...), nil }, parse)
+	_, rep, err := c.call(ctx, true, 1, func(w *cmdBuf) error { w.strings(args...); return nil }, parse)
 	if err == nil {
 		if e, ok := rep.v.(*Error); ok {
 			return rep, e
@@ -269,24 +269,23 @@ func (c *Client) Get(ctx context.Context, key string) (string, error) {
 // Set sets a key, expiring after ttl if ttl is positive, to the
 // millisecond.
 func (c *Client) Set(ctx context.Context, key string, value any, ttl time.Duration) error {
-	_, rep, err := c.call(ctx, true, 1, func(b []byte) ([]byte, error) {
+	_, rep, err := c.call(ctx, true, 1, func(w *cmdBuf) error {
 		n := 3
 		if ttl > 0 {
 			n = 5
 		}
-		b = appendHeader(b, '*', n)
-		b = appendBulkString(b, "SET")
-		b = appendBulkString(b, key)
-		b, err := appendArg(b, value)
-		if err != nil {
-			return b, fmt.Errorf("redis: the value: %w", err)
+		w.b = appendHeader(w.b, '*', n)
+		w.b = appendBulkString(w.b, "SET")
+		w.bulkString(key)
+		if err := w.arg(value); err != nil {
+			return fmt.Errorf("redis: the value: %w", err)
 		}
 		if ttl > 0 {
 			var scratch [20]byte
-			b = appendBulkString(b, "PX")
-			b = appendBulk(b, strconv.AppendInt(scratch[:0], int64(ttl/time.Millisecond), 10))
+			w.b = appendBulkString(w.b, "PX")
+			w.b = appendBulk(w.b, strconv.AppendInt(scratch[:0], int64(ttl/time.Millisecond), 10))
 		}
-		return b, nil
+		return nil
 	}, nil)
 	if err == nil {
 		if e, ok := rep.v.(*Error); ok {
@@ -303,13 +302,13 @@ func (c *Client) Del(ctx context.Context, keys ...string) (int64, error) {
 
 // keysInt runs a command of keys whose reply is an integer.
 func (c *Client) keysInt(ctx context.Context, name string, keys []string) (int64, error) {
-	_, rep, err := c.call(ctx, true, 1, func(b []byte) ([]byte, error) {
-		b = appendHeader(b, '*', 1+len(keys))
-		b = appendBulkString(b, name)
+	_, rep, err := c.call(ctx, true, 1, func(w *cmdBuf) error {
+		w.b = appendHeader(w.b, '*', 1+len(keys))
+		w.b = appendBulkString(w.b, name)
 		for _, k := range keys {
-			b = appendBulkString(b, k)
+			w.bulkString(k)
 		}
-		return b, nil
+		return nil
 	}, nil)
 	return Int(rep.v, err)
 }

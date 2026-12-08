@@ -92,13 +92,20 @@ func New[C Conn](config Config[C]) *Pool[C] {
 // with it.
 func (p *Pool[C]) Acquire(ctx context.Context, wait func(error) error) (*Member[C], error) {
 	start := time.Now()
-	if err := p.slot(ctx, wait); err != nil {
+	waited, err := p.slot(ctx, wait)
+	if err != nil {
 		if !errors.Is(err, ErrClosed) {
 			p.stat.canceled.Add(1)
 		}
 		return nil, err
 	}
-	if m, ok := p.takeIdle(time.Now()); ok {
+	// A slot had at once is had at start, which saves reading the clock
+	// again on the hot path.
+	now := start
+	if waited {
+		now = time.Now()
+	}
+	if m, ok := p.takeIdle(now); ok {
 		p.stat.acquired(start)
 		p.leaks.Take(m)
 		return m, nil
@@ -140,11 +147,12 @@ func (p *Pool[C]) Release(m *Member[C]) {
 	defer func() { <-p.slots }()
 	p.leaks.Give(m)
 	p.stat.inUse.Add(-1)
-	if (p.config.MaxConnLifetime > 0 && time.Since(m.born) >= p.config.MaxConnLifetime) || !p.config.Recycle(m.Conn) {
+	now := time.Now()
+	if (p.config.MaxConnLifetime > 0 && now.Sub(m.born) >= p.config.MaxConnLifetime) || !p.config.Recycle(m.Conn) {
 		p.destroy(m)
 		return
 	}
-	m.returned = time.Now()
+	m.returned = now
 	p.mu.Lock()
 	if p.closed {
 		p.mu.Unlock()
@@ -221,23 +229,24 @@ func (p *Pool[C]) takeIdle(now time.Time) (*Member[C], bool) {
 	}
 }
 
-// slot waits for room for one more connection in use.
-func (p *Pool[C]) slot(ctx context.Context, wait func(error) error) error {
+// slot waits for room for one more connection in use, and reports whether
+// it had to wait.
+func (p *Pool[C]) slot(ctx context.Context, wait func(error) error) (bool, error) {
 	select {
 	case <-p.done:
-		return ErrClosed
+		return false, ErrClosed
 	case p.slots <- struct{}{}:
-		return nil
+		return false, nil
 	default:
 	}
 	p.stat.empty.Add(1)
 	select {
 	case p.slots <- struct{}{}:
-		return nil
+		return true, nil
 	case <-ctx.Done():
-		return wait(context.Cause(ctx))
+		return true, wait(context.Cause(ctx))
 	case <-p.done:
-		return ErrClosed
+		return true, ErrClosed
 	}
 }
 

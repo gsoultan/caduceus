@@ -95,8 +95,7 @@ func redisClients(b *testing.B, poolSize int) []redisClient {
 			bytes: n,
 			get:   c.Get,
 			set: func(ctx context.Context, key, value string) error {
-				_, err := c.Do(ctx, "SET", key, value)
-				return err
+				return c.Set(ctx, key, value, 0)
 			},
 			pipe: func(ctx context.Context, keys []string, value string) error {
 				batch.Reset()
@@ -279,10 +278,14 @@ func benchRedis(b *testing.B, poolSize int, setup func(ctx context.Context, c re
 			}
 			start := c.bytes.Load()
 			cpu := serverCPU(b)
+			clientCPU := processCPU()
 			b.ReportAllocs()
 			b.ResetTimer()
 			run(b, ctx, c)
 			b.StopTimer()
+			// The client's own CPU time per operation, its background
+			// goroutines' included: wall time is mostly the round trip.
+			b.ReportMetric(float64(processCPU()-clientCPU)/float64(b.N), "client-ns/op")
 			reportNet(b, c.bytes, start)
 			// The server's CPU time per operation, which a client that
 			// writes commands together saves the server too.
@@ -306,10 +309,20 @@ func BenchmarkRedisGet(b *testing.B) {
 	})
 }
 
-func BenchmarkRedisSet(b *testing.B) {
-	const key = "caduceus:bench:set"
-	value := strings.Repeat("v", 64)
+func BenchmarkRedisSet(b *testing.B) { benchRedisSetSize(b, 64) }
+
+func BenchmarkRedisSet256K(b *testing.B) { benchRedisSetSize(b, 256<<10) }
+
+func BenchmarkRedisSet1M(b *testing.B) { benchRedisSetSize(b, 1<<20) }
+
+// benchRedisSetSize writes a value of size bytes.
+func benchRedisSetSize(b *testing.B, size int) {
+	key := "caduceus:bench:set:" + strconv.Itoa(size)
+	value := strings.Repeat("v", size)
 	benchRedis(b, 1, nil, func(b *testing.B, ctx context.Context, c redisClient) {
+		if size >= 1<<10 {
+			b.SetBytes(int64(size))
+		}
 		for range b.N {
 			if err := c.set(ctx, key, value); err != nil {
 				b.Fatal(err)
@@ -318,16 +331,24 @@ func BenchmarkRedisSet(b *testing.B) {
 	})
 }
 
-func BenchmarkRedisGet16K(b *testing.B) {
-	const key = "caduceus:bench:get16k"
+func BenchmarkRedisGet16K(b *testing.B) { benchRedisGetSize(b, 16<<10) }
+
+func BenchmarkRedisGet256K(b *testing.B) { benchRedisGetSize(b, 256<<10) }
+
+func BenchmarkRedisGet1M(b *testing.B) { benchRedisGetSize(b, 1<<20) }
+
+// benchRedisGetSize reads a value of size bytes, larger than a read buffer
+// from 256 KiB on.
+func benchRedisGetSize(b *testing.B, size int) {
+	key := "caduceus:bench:get:" + strconv.Itoa(size)
 	benchRedis(b, 1, func(ctx context.Context, c redisClient) {
-		if err := c.set(ctx, key, strings.Repeat("v", 16<<10)); err != nil {
+		if err := c.set(ctx, key, strings.Repeat("v", size)); err != nil {
 			b.Fatal(err)
 		}
 	}, func(b *testing.B, ctx context.Context, c redisClient) {
-		b.SetBytes(16 << 10)
+		b.SetBytes(int64(size))
 		for range b.N {
-			if v, err := c.get(ctx, key); err != nil || len(v) != 16<<10 {
+			if v, err := c.get(ctx, key); err != nil || len(v) != size {
 				b.Fatal(len(v), err)
 			}
 		}
