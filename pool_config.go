@@ -54,6 +54,11 @@ type PoolConfig struct {
 	// it is next idle. It is what moves a pool to a new primary after a
 	// failover or a DNS change. Zero means DefaultPoolMaxConnLifetime.
 	MaxConnLifetime time.Duration
+	// MaxConnLifetimeJitter adds up to this much, drawn for each connection
+	// when it is opened, to MaxConnLifetime, so the connections a pool opened
+	// together are not all closed, and reopened, together. Zero, the
+	// default, adds nothing.
+	MaxConnLifetimeJitter time.Duration
 	// MaxConnIdleTime closes a connection left idle this long. Zero means
 	// DefaultPoolMaxConnIdleTime.
 	MaxConnIdleTime time.Duration
@@ -100,16 +105,18 @@ type LeakReport = leak.Report
 // nextar name them, so a string written for either works here. wire.ParseConfig
 // drops them, so none is sent to the server.
 const (
-	keyPoolMaxConns          = "pool_max_conns"
-	keyPoolMinConns          = "pool_min_conns"
-	keyPoolMaxConnLifetime   = "pool_max_conn_lifetime"
-	keyPoolMaxConnIdleTime   = "pool_max_conn_idle_time"
-	keyPoolHealthCheckPeriod = "pool_health_check_period"
+	keyPoolMaxConns              = "pool_max_conns"
+	keyPoolMinConns              = "pool_min_conns"
+	keyPoolMaxConnLifetime       = "pool_max_conn_lifetime"
+	keyPoolMaxConnLifetimeJitter = "pool_max_conn_lifetime_jitter"
+	keyPoolMaxConnIdleTime       = "pool_max_conn_idle_time"
+	keyPoolHealthCheckPeriod     = "pool_health_check_period"
 )
 
 // ParsePoolConfig parses a connection string as wire.ParseConfig does, and
 // reads pool_max_conns, pool_min_conns, pool_max_conn_lifetime,
-// pool_max_conn_idle_time and pool_health_check_period from it as pgxpool
+// pool_max_conn_lifetime_jitter, pool_max_conn_idle_time and
+// pool_health_check_period from it as pgxpool
 // did. Durations are Go durations, such as 30m. Options are read as
 // ParseOptions reads them. The rest of the pool's settings are left at zero,
 // for the defaults.
@@ -138,7 +145,7 @@ func ParsePoolConfig(connString string) (*PoolConfig, error) {
 	}
 	for key, dst := range map[string]*time.Duration{
 		keyPoolMaxConnLifetime: &config.MaxConnLifetime, keyPoolMaxConnIdleTime: &config.MaxConnIdleTime,
-		keyPoolHealthCheckPeriod: &config.HealthCheckPeriod,
+		keyPoolHealthCheckPeriod: &config.HealthCheckPeriod, keyPoolMaxConnLifetimeJitter: &config.MaxConnLifetimeJitter,
 	} {
 		if v, ok := settings[key]; ok {
 			d, err := time.ParseDuration(v)
@@ -169,6 +176,7 @@ func (c PoolConfig) withDefaults() PoolConfig {
 		c.MaxConns = int32(max(minDefaultMaxConns, runtime.GOMAXPROCS(0)))
 	}
 	c.MaxConnLifetime = orDefault(c.MaxConnLifetime, DefaultPoolMaxConnLifetime)
+	c.MaxConnLifetimeJitter = max(c.MaxConnLifetimeJitter, 0)
 	c.MaxConnIdleTime = orDefault(c.MaxConnIdleTime, DefaultPoolMaxConnIdleTime)
 	c.HealthCheckPeriod = orDefault(c.HealthCheckPeriod, DefaultPoolHealthCheckPeriod)
 	if c.ResetTimeout == 0 {
