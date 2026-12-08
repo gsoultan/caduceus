@@ -29,10 +29,18 @@ func refreshQuery(r Refresh) url.Values {
 	return url.Values{"refresh": {string(r)}}
 }
 
+// escape joins path segments, each escaped. A segment of dots alone, which
+// url.PathEscape leaves as it is, is escaped too: a document ID of "..",
+// resolved as a dot segment by a proxy on the way, would turn
+// DELETE /index/_doc/.. into DELETE /index, and delete the index.
 func escape(segments ...string) string {
 	var b strings.Builder
 	for _, s := range segments {
 		b.WriteByte('/')
+		if s == "." || s == ".." {
+			b.WriteString(strings.Repeat("%2E", len(s)))
+			continue
+		}
 		b.WriteString(url.PathEscape(s))
 	}
 	return b.String()
