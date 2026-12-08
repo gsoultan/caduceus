@@ -35,7 +35,6 @@ type conn struct {
 
 	desc      description
 	zlib      bool
-	readBuf   []byte
 	writeBuf  []byte
 	closed    atomic.Bool
 	createdAt time.Time
@@ -184,11 +183,15 @@ func (c *conn) roundTrip(ctx context.Context, body []byte, seqs []sequence, flag
 
 // readReply reads the reply to reqID.
 func (c *conn) readReply(reqID int32) (bson.Raw, error) {
-	buf, err := readMessage(c.reader, c.readBuf, c.config.maxMessage())
+	// A buffer of its own for every reply, never one kept on the
+	// connection: the reply outlives the exchange, as a cursor's batch or a
+	// document being decoded, while the connection goes back to the pool at
+	// once, and its next reply, read into a shared buffer, would overwrite
+	// this one under its reader.
+	buf, err := readMessage(c.reader, nil, c.config.maxMessage())
 	if err != nil {
 		return nil, c.fail(err)
 	}
-	c.readBuf = buf
 	rep, err := parseReply(buf, c.config.maxMessage())
 	if err != nil {
 		_ = c.close()
