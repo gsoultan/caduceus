@@ -20,8 +20,11 @@ type watcher struct {
 
 	// mu orders the interruption against finish, so that an interruption
 	// that loses the race cannot set its deadline after finish cleared it.
+	// seq counts the exchanges, so that the late interruption of one
+	// cannot reach the next.
 	mu     sync.Mutex
 	active bool
+	seq    uint64
 }
 
 // longAgo is a deadline already passed, which interrupts a blocked read.
@@ -37,16 +40,20 @@ func (w *watcher) start(ctx context.Context, conn net.Conn) error {
 		_ = conn.SetDeadline(d)
 	}
 	if ctx.Done() != nil {
+		w.mu.Lock()
+		w.seq++
+		seq := w.seq
 		w.active = true
-		w.stop = context.AfterFunc(ctx, func() { w.interrupt(conn) })
+		w.mu.Unlock()
+		w.stop = context.AfterFunc(ctx, func() { w.interrupt(conn, seq) })
 	}
 	return nil
 }
 
-func (w *watcher) interrupt(conn net.Conn) {
+func (w *watcher) interrupt(conn net.Conn, seq uint64) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	if w.active {
+	if w.active && w.seq == seq {
 		_ = conn.SetDeadline(longAgo)
 	}
 }
@@ -64,7 +71,9 @@ func (w *watcher) finish(conn net.Conn) {
 	if w.stop != nil {
 		if w.stop() {
 			// The interruption will never run.
+			w.mu.Lock()
 			w.active = false
+			w.mu.Unlock()
 		} else {
 			// It ran or is running: make it a no-op, then undo what it did.
 			w.mu.Lock()
