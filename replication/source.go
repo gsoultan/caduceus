@@ -137,9 +137,18 @@ func (s *Source) step(ctx context.Context) error {
 		deadline = d
 	}
 	_ = netConn.SetReadDeadline(deadline)
-	stop := context.AfterFunc(ctx, func() { _ = netConn.SetReadDeadline(time.Unix(1, 0)) })
+	interrupted := make(chan struct{})
+	stop := context.AfterFunc(ctx, func() {
+		defer close(interrupted)
+		_ = netConn.SetReadDeadline(time.Unix(1, 0))
+	})
 	kind, body, err := s.conn.Receive()
-	stop()
+	if !stop() {
+		// The interruption runs on a goroutine of its own, which stop does
+		// not wait for: cleared before it is done, the deadline could go
+		// into the past after, for the next step to time out on at once.
+		<-interrupted
+	}
 	_ = netConn.SetReadDeadline(time.Time{})
 	if err != nil {
 		var ne net.Error
