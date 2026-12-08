@@ -38,6 +38,13 @@ type Conn struct {
 	inTx     bool
 	cursors  []int // cursors to close with the next call
 	prefetch int
+
+	// interruptMu orders a cancellation's interruption of the socket against
+	// the end of the call it was for, so that one that loses the race cannot
+	// set its deadline after call cleared it, failing the next call on a good
+	// connection.
+	interruptMu  sync.Mutex
+	interrupting bool
 }
 
 func osHostname() (string, error) { return os.Hostname() }
@@ -215,20 +222,42 @@ func (c *Conn) call(ctx context.Context, f func() error) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	if dl, ok := ctx.Deadline(); ok {
+	dl, hasDeadline := ctx.Deadline()
+	if hasDeadline {
 		c.nc.SetDeadline(dl)
-		defer c.nc.SetDeadline(time.Time{})
 	}
+	if ctx.Done() == nil {
+		err := f()
+		if hasDeadline {
+			c.nc.SetDeadline(time.Time{})
+		}
+		return err
+	}
+	c.interrupting = true
 	stop := context.AfterFunc(ctx, func() {
 		// Wake the blocked read; the connection is then unusable.
-		c.nc.SetDeadline(time.Unix(1, 0))
+		c.interruptMu.Lock()
+		defer c.interruptMu.Unlock()
+		if c.interrupting {
+			c.nc.SetDeadline(time.Unix(1, 0))
+		}
 	})
 	err := f()
-	if !stop() && err != nil {
+	fired := !stop()
+	c.interruptMu.Lock()
+	c.interrupting = false
+	c.interruptMu.Unlock()
+	if fired && err != nil {
 		if c.bad == nil {
 			c.broken(ctx.Err())
 		}
 		return ctx.Err()
+	}
+	if (hasDeadline || fired) && c.bad == nil {
+		// A cancellation that came as the call ended may have set its
+		// deadline: the call itself went through, so the connection is
+		// good, and the next call must not find that deadline.
+		c.nc.SetDeadline(time.Time{})
 	}
 	return err
 }
@@ -322,7 +351,12 @@ func (c *Conn) Close(ctx context.Context) error {
 	if c.closed.Swap(true) {
 		return nil
 	}
-	c.mu.Lock()
+	if !c.mu.TryLock() {
+		// A call is under way, perhaps blocked on a server that does not
+		// answer: closing the socket ends it, where waiting for the lock
+		// could wait forever.
+		return c.nc.Close()
+	}
 	defer c.mu.Unlock()
 	if c.bad == nil {
 		c.nc.SetDeadline(time.Now().Add(5 * time.Second))
