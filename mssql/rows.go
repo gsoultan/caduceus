@@ -2,6 +2,8 @@
 
 package mssql
 
+import "encoding/binary"
+
 // Rows is a result being read off the connection. The connection is busy
 // until the rows are read to the end or closed, which Close does, and which
 // every Rows must eventually be.
@@ -118,6 +120,9 @@ func (r *Rows) Next() bool {
 func (r *Rows) parse(nbc bool) error {
 	c := r.c
 	r.arena, r.scratch = r.arena[:0], r.scratch[:0]
+	if r.parseInPlace(nbc) {
+		return nil
+	}
 	var nulls []byte
 	if nbc {
 		b, err := c.next((len(r.columns) + 7) / 8)
@@ -156,6 +161,84 @@ func (r *Rows) parse(nbc bool) error {
 		}
 	}
 	return nil
+}
+
+// parseInPlace reads a row that is whole in the read buffer, its values
+// sliced straight out of it, in one pass and with no packet to read, which is
+// most rows. It reports false, having taken nothing, for a row that runs past
+// what has arrived, has a value sent in chunks or with a text pointer, or has
+// one too large; parse then reads it the long way, which also reports what
+// was wrong with it.
+func (r *Rows) parseInPlace(nbc bool) bool {
+	c := r.c
+	buf := c.buf[:c.w]
+	p := c.r
+	var nulls []byte
+	if nbc {
+		n := (len(r.columns) + 7) / 8
+		if len(buf)-p < n {
+			return false
+		}
+		nulls = buf[p : p+n]
+		p += n
+	}
+	values := r.values[:len(r.columns)]
+	for i := range r.columns {
+		if nulls != nil && nulls[i>>3]&(1<<(i&7)) != 0 {
+			values[i] = nil
+			continue
+		}
+		col := &r.columns[i]
+		if col.plp || col.text {
+			return false
+		}
+		var n int
+		switch col.Type {
+		case typeNull:
+			values[i] = nil
+			continue
+		case typeInt1, typeBit, typeInt2, typeInt4, typeInt8, typeFlt4, typeFlt8,
+			typeMoney, typeMoney4, typeDateTime, typeDateTim4:
+			n = col.Size
+		case typeBigVarBinary, typeBigBinary, typeBigVarChar, typeBigChar, typeNVarChar, typeNChar:
+			if len(buf)-p < 2 {
+				return false
+			}
+			n = int(buf[p]) | int(buf[p+1])<<8
+			p += 2
+			if n == 0xffff {
+				values[i] = nil
+				continue
+			}
+		case typeVariant:
+			if len(buf)-p < 4 {
+				return false
+			}
+			n = int(binary.LittleEndian.Uint32(buf[p:]))
+			p += 4
+			if n == 0 {
+				values[i] = nil
+				continue
+			}
+		default:
+			if len(buf)-p < 1 {
+				return false
+			}
+			n = int(buf[p])
+			p++
+			if n == 0 {
+				values[i] = nil
+				continue
+			}
+		}
+		if n > c.maxValue || n > len(buf)-p {
+			return false
+		}
+		values[i] = buf[p : p+n : p+n]
+		p += n
+	}
+	c.r = p
+	return true
 }
 
 // end notes the end of the reply.
