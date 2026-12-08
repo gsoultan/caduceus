@@ -93,6 +93,17 @@ func (c *Conn) drain(b *block) error {
 // sendQuery sends a Query packet, and the empty block that says no external
 // tables follow.
 func (c *Conn) sendQuery(ctx context.Context, sql string, args []any) error {
+	return c.sendQueryFor(ctx, sql, args, false)
+}
+
+// sendQueryFor sends a Query packet; batch says it starts a Batch's INSERT,
+// which goes with async_insert off unless a setting says otherwise. A Batch
+// already gathers its rows into blocks, which is what an asynchronous insert
+// is for, and the server holding each block back for up to
+// async_insert_busy_timeout_max_ms (200 ms) before it writes it, as ClickHouse
+// 25 and later do by default, makes a batch of 10,000 rows take 60 ms
+// instead of 4.
+func (c *Conn) sendQueryFor(ctx context.Context, sql string, args []any, batch bool) error {
 	query, params, err := c.binder.bind(sql, args, c.revision >= revParameters)
 	if err != nil {
 		return err
@@ -109,9 +120,12 @@ func (c *Conn) sendQuery(ctx context.Context, sql string, args []any) error {
 		b = appendString(b, "")
 	}
 	b = append(b, c.preamble...)
-	if options != nil && options.settings != nil {
-		b = append(b, encodeSettings(merged(c.config.Settings, options.settings))...)
-	} else {
+	switch {
+	case options != nil && options.settings != nil:
+		b = append(b, encodeSettings(merged(c.config.Settings, options.settings), batch)...)
+	case batch && c.batchSettings != nil:
+		b = append(b, c.batchSettings...)
+	default:
 		b = append(b, c.settings...)
 	}
 	b = append(b, c.postamble...)
@@ -183,7 +197,7 @@ func appendBlockInfo(b []byte) []byte {
 // encodeSettings encodes settings as a Query packet carries them, each
 // flagged important, so that a misspelled one is an error rather than
 // ignored, and the list ended by an empty name.
-func encodeSettings(settings map[string]string) []byte {
+func encodeSettings(settings map[string]string, batch bool) []byte {
 	names := make([]string, 0, len(settings))
 	for name := range settings {
 		names = append(names, name)
@@ -199,7 +213,10 @@ func encodeSettings(settings map[string]string) []byte {
 	// in the layout of their paths. Not flagged important, so that a server
 	// that has no JSON type, and no such setting, ignores it.
 	// Its 64-bit integers as numbers, not strings, as the type has them.
-	for _, s := range [...][2]string{{settingJSONAsString, "1"}, {settingJSONQuote64, "0"}} {
+	for _, s := range [...][2]string{{settingJSONAsString, "1"}, {settingJSONQuote64, "0"}, {settingAsyncInsert, "0"}} {
+		if s[0] == settingAsyncInsert && !batch {
+			continue
+		}
 		if _, ok := settings[s[0]]; !ok {
 			b = appendString(b, s[0])
 			b = appendUvarint(b, 0)
@@ -213,6 +230,10 @@ func encodeSettings(settings map[string]string) []byte {
 const (
 	settingJSONAsString = "output_format_native_write_json_as_string"
 	settingJSONQuote64  = "output_format_json_quote_64bit_integers"
+	// settingAsyncInsert, sent off with a Batch's INSERT, not flagged
+	// important so that a server older than 21.11, which has no such
+	// setting, ignores it.
+	settingAsyncInsert = "async_insert"
 )
 
 // hostname is the client's host name, which the server's query log records.

@@ -44,7 +44,7 @@ func (c *Conn) PrepareBatch(ctx context.Context, sql string) (*Batch, error) {
 }
 
 func (c *Conn) prepareBatch(ctx context.Context, sql string) (*Batch, error) {
-	if err := c.sendQuery(ctx, sql, nil); err != nil {
+	if err := c.sendQueryFor(ctx, sql, nil, true); err != nil {
 		return nil, err
 	}
 	var header block
