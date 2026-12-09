@@ -91,6 +91,9 @@ func createSlotCommand(name, plugin string, options SlotOptions) (string, error)
 		command += " TEMPORARY"
 	}
 	if options.Physical {
+		if options.Failover {
+			return "", errors.New("caduceus/replication: only a logical slot can be a failover slot")
+		}
 		if options.ReserveWAL {
 			return command + " PHYSICAL RESERVE_WAL", nil
 		}
@@ -100,6 +103,9 @@ func createSlotCommand(name, plugin string, options SlotOptions) (string, error)
 		return "", fmt.Errorf("caduceus/replication: plugin %q is not a plain name", plugin)
 	}
 	command += " LOGICAL " + plugin
+	if options.Failover {
+		return failoverSlotCommand(command, options)
+	}
 	switch options.Snapshot {
 	case "", "export":
 	case "noexport":
@@ -113,6 +119,21 @@ func createSlotCommand(name, plugin string, options SlotOptions) (string, error)
 		command += " TWO_PHASE"
 	}
 	return command, nil
+}
+
+// failoverSlotCommand finishes a logical slot's command in the option list
+// grammar, the only one with FAILOVER.
+func failoverSlotCommand(command string, options SlotOptions) (string, error) {
+	snapshot := map[string]string{"": "export", "export": "export", "noexport": "nothing", "use": "use"}[options.Snapshot]
+	if snapshot == "" {
+		return "", fmt.Errorf("caduceus/replication: snapshot %q is not one of export, noexport, use", options.Snapshot)
+	}
+	list := []string{"SNAPSHOT '" + snapshot + "'"}
+	if options.TwoPhase {
+		list = append(list, "TWO_PHASE")
+	}
+	list = append(list, "FAILOVER")
+	return command + " (" + strings.Join(list, ", ") + ")", nil
 }
 
 // DropReplicationSlot drops a slot, and the WAL position it holds with it,

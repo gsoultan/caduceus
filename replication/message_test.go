@@ -112,6 +112,14 @@ func TestReplicationCommands(t *testing.T) {
 		{func() (string, error) {
 			return createSlotCommand("p1", "", SlotOptions{Physical: true, ReserveWAL: true})
 		}, "CREATE_REPLICATION_SLOT p1 PHYSICAL RESERVE_WAL"},
+		// FAILOVER exists only in the option list grammar of PostgreSQL 15
+		// and later, so a failover slot is written in that grammar whole.
+		{func() (string, error) {
+			return createSlotCommand("s1", "pgoutput", SlotOptions{Failover: true})
+		}, "CREATE_REPLICATION_SLOT s1 LOGICAL pgoutput (SNAPSHOT 'export', FAILOVER)"},
+		{func() (string, error) {
+			return createSlotCommand("s1", "pgoutput", SlotOptions{Failover: true, Snapshot: "noexport", TwoPhase: true})
+		}, "CREATE_REPLICATION_SLOT s1 LOGICAL pgoutput (SNAPSHOT 'nothing', TWO_PHASE, FAILOVER)"},
 		{func() (string, error) {
 			return startCommand("s1", 0, StartOptions{PluginArgs: PgoutputOptions{Publications: []string{"a", "b"}, Messages: true}.Args()})
 		}, "START_REPLICATION SLOT s1 LOGICAL 0/0 (proto_version '1', publication_names 'a,b', messages 'true')"},
@@ -132,6 +140,9 @@ func TestReplicationCommands(t *testing.T) {
 	}
 	if _, err := createSlotCommand("s1", "pgoutput", SlotOptions{Snapshot: "later"}); err == nil {
 		t.Error("an unknown snapshot action was accepted")
+	}
+	if _, err := createSlotCommand("p1", "", SlotOptions{Physical: true, Failover: true}); err == nil {
+		t.Error("a physical failover slot was accepted; PostgreSQL synchronizes only logical slots")
 	}
 	if got := QuoteLiteral(`it's \ here`); got != `'it''s \ here'` {
 		t.Errorf("QuoteLiteral = %s", got)

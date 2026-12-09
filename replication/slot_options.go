@@ -11,10 +11,18 @@ package replication
 // pg_export_snapshot until the next command on the connection; "noexport",
 // none; "use", used by the transaction the connection is in. TwoPhase decodes
 // prepared transactions at PREPARE, PostgreSQL 14 and later.
+//
+// Failover makes a logical slot one PostgreSQL 17 and later can synchronize
+// to a standby (sync_replication_slots), so a consumer reading it finds it on
+// the standby after a promotion, at a position the standby has, instead of
+// finding no slot and the changes in between gone. It is written in the
+// option list grammar, which PostgreSQL 15 introduced and only 17 reads
+// FAILOVER in; an older server refuses the command rather than ignoring it.
 type SlotOptions struct {
 	Temporary  bool
 	Physical   bool
 	ReserveWAL bool
 	Snapshot   string
 	TwoPhase   bool
+	Failover   bool
 }
