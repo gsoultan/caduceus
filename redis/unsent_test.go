@@ -26,8 +26,9 @@ func TestSharedReplyBeforeSend(t *testing.T) {
 	go func() { defer wg.Done(); s.readLoop() }()
 
 	c := newCall(1, nil)
-	if err := s.enqueue(context.Background(), c, func(b []byte) ([]byte, error) {
-		return appendStrings(b, "GET", "k"), nil
+	if err := s.enqueue(context.Background(), c, func(w *cmdBuf) error {
+		w.strings("GET", "k")
+		return nil
 	}); err != nil {
 		t.Fatal(err)
 	}

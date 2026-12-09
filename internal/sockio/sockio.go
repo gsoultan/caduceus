@@ -10,13 +10,26 @@
 // between queries lets sysmon fall asleep, and the next entersyscall wakes it
 // again: a futex wake, a thread scheduled on another CPU, a nanosleep, on
 // every query. In a virtual machine, where waking another CPU is an exit to
-// the hypervisor, that alone costs a third of a round trip's client CPU.
+// the hypervisor, that is costly. Raw calls skip it for every call that does
+// not have to wait: writes, and reads whose reply has already arrived.
 //
 // The socket is non-blocking, so a read or write never sleeps in the kernel;
 // it returns EAGAIN, and the goroutine parks on the netpoller as it would
 // with net.Conn. Issuing those calls with syscall.RawSyscall from inside
 // syscall.RawConn leaves out the bookkeeping and keeps everything else the
 // netpoller gives: deadlines, Close unblocking a reader, the fd's locks.
+//
+// # Parking
+//
+// A call that would block is the exception. sysmon, asleep while every P was
+// idle, is woken only by an ordinary syscall or by a goroutine leaving one.
+// If a goroutine parks on the netpoller with sysmon asleep and the other
+// goroutines then keep every P busy without blocking, nothing polls the
+// network and nothing preempts them: the parked goroutine waits until
+// sysmon's next deep-sleep deadline, up to a minute. So before a call parks
+// it tries once more as an ordinary syscall, which wakes sysmon as net.Conn
+// would. That retry is the only bookkeeping left, and it is paid only by
+// calls that wait anyway.
 //
 // Only calls that are short are made raw: a transfer larger than rawLimit
 // goes through net.Conn, whose bookkeeping is then a small share of it.

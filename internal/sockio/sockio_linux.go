@@ -49,6 +49,11 @@ func (c *Conn) Read(p []byte) (int, error) {
 func (r *rawCall) read(fd uintptr) bool {
 	for {
 		n, _, e := syscall.RawSyscall(syscall.SYS_READ, fd, uintptr(unsafe.Pointer(&r.p[0])), uintptr(len(r.p)))
+		if e == syscall.EAGAIN {
+			// About to park: try once more as an ordinary syscall, so that
+			// sysmon is awake while this goroutine waits (see parking).
+			n, _, e = syscall.Syscall(syscall.SYS_READ, fd, uintptr(unsafe.Pointer(&r.p[0])), uintptr(len(r.p)))
+		}
 		switch e {
 		case syscall.EINTR:
 			continue
@@ -87,6 +92,10 @@ func (w *rawCall) write(fd uintptr) bool {
 	for w.n < len(w.p) {
 		rest := w.p[w.n:]
 		n, _, e := syscall.RawSyscall(syscall.SYS_WRITE, fd, uintptr(unsafe.Pointer(&rest[0])), uintptr(len(rest)))
+		if e == syscall.EAGAIN {
+			// As in read: about to park, so wake sysmon first.
+			n, _, e = syscall.Syscall(syscall.SYS_WRITE, fd, uintptr(unsafe.Pointer(&rest[0])), uintptr(len(rest)))
+		}
 		switch e {
 		case 0:
 			w.n += int(n)
