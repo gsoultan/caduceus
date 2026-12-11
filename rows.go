@@ -53,9 +53,18 @@ type Rows struct {
 
 func (c *Rows) init(s *Conn, stmt *statement, inBatch bool) {
 	c.session, c.stmt, c.inBatch = s, stmt, inBatch
-	if n := len(stmt.fields); n <= len(c.inline) {
+	switch n := len(stmt.fields); {
+	case n <= len(c.inline):
 		c.values = c.inline[:0:n]
-	} else {
+	case !inBatch:
+		// Alone, these rows are the connection's only open result, so they
+		// can borrow its buffer. A batch's results can be held side by side,
+		// so each has its own.
+		if cap(s.wide) < n {
+			s.wide = make([][]byte, 0, n)
+		}
+		c.values = s.wide[:0:n]
+	default:
 		c.values = make([][]byte, 0, n)
 	}
 }
@@ -184,7 +193,9 @@ func (c *Rows) redescribe(kind byte, body []byte) bool {
 
 // settle ends the exchange when the cursor saw its ReadyForQuery.
 func (c *Rows) settle(err error) {
-	c.ended, c.settled = true, true
+	// The connection is free from here, and may lend its wide buffer to the
+	// next result: nothing of it stays readable through these rows.
+	c.ended, c.settled, c.values = true, true, c.values[:0]
 	if finished := c.session.finish(err); finished != nil && c.err == nil {
 		c.err = finished
 	}
