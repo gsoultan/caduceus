@@ -21,6 +21,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/gsoultan/caduceus/internal/cell"
 )
 
 // Column is a result column: its name, its Druid type such as LONG or
@@ -191,7 +193,18 @@ type Rows struct {
 	body    io.ReadCloser
 	lines   *bufio.Reader
 	columns []Column
+	// cells are the current row's values, decoded as codes say, and row the
+	// same as Values gives them. Once Values is called, boxing is set and
+	// Next fills row for every row; until then, Scan copies from cells and
+	// row is not built. The cells alias line, a copy of the row's JSON, and
+	// scratch, the text that had to be unescaped.
+	cells   []cell.Cell
+	codes   []code
+	line    []byte
+	scratch []byte
 	row     []any
+	hasRow  bool
+	boxing  bool
 	err     error
 	open    bool
 	done    bool
@@ -203,7 +216,7 @@ type Rows struct {
 
 // line reads one line of the response, without its newline, refusing one
 // past the client's MaxRowSize.
-func (r *Rows) line() ([]byte, error) {
+func (r *Rows) readLine() ([]byte, error) {
 	chunk, err := r.lines.ReadSlice('\n')
 	if err == nil && len(chunk) <= r.c.maxRow {
 		// The usual case: the line is whole in the read buffer.
@@ -251,7 +264,7 @@ func (r *Rows) readErr(err error) error {
 func (r *Rows) readHeader() error {
 	var headers [3][]string
 	for i := range headers {
-		line, err := r.line()
+		line, err := r.readLine()
 		if err != nil {
 			return r.readErr(err)
 		}
@@ -263,8 +276,10 @@ func (r *Rows) readHeader() error {
 		return fmt.Errorf("druid: the header has %d names, %d types and %d SQL types", len(headers[0]), len(headers[1]), len(headers[2]))
 	}
 	r.columns = make([]Column, len(headers[0]))
+	r.codes = make([]code, len(headers[0]))
 	for i := range r.columns {
 		r.columns[i] = Column{Name: headers[0][i], Type: headers[1][i], SQLType: headers[2][i]}
+		r.codes[i] = codeOf(r.columns[i])
 	}
 	return nil
 }
@@ -275,7 +290,7 @@ func (r *Rows) Next() bool {
 	if !r.open || r.err != nil {
 		return false
 	}
-	line, err := r.line()
+	line, err := r.readLine()
 	if err != nil {
 		r.err = r.readErr(err)
 		r.Close()
@@ -287,7 +302,10 @@ func (r *Rows) Next() bool {
 		r.Close()
 		return false
 	}
-	toks, err := splitRow(line, r.toks[:0])
+	// The cells alias the row, which the reader's buffer holds only until
+	// the next read: the row is copied, so that they outlive it.
+	r.line = append(r.line[:0], line...)
+	toks, err := splitRow(r.line, r.toks[:0])
 	r.toks = toks
 	if err != nil {
 		r.err = err
@@ -299,20 +317,34 @@ func (r *Rows) Next() bool {
 		r.Close()
 		return false
 	}
-	if cap(r.row) < len(toks) {
-		r.row = make([]any, len(toks))
+	if cap(r.cells) < len(toks) {
+		r.cells = make([]cell.Cell, len(toks))
 	}
-	r.row = r.row[:len(toks)]
+	r.cells = r.cells[:len(toks)]
+	r.scratch = r.scratch[:0]
+	r.hasRow = true
 	for i, tok := range toks {
-		value, err := rawValue(r.columns[i], tok)
-		if err != nil {
+		if err := decodeCell(&r.cells[i], r.columns[i], r.codes[i], tok, &r.scratch); err != nil {
 			r.err = fmt.Errorf("druid: column %s: %w", r.columns[i].Name, err)
 			r.Close()
 			return false
 		}
-		r.row[i] = value
+	}
+	if r.boxing {
+		r.box()
 	}
 	return true
+}
+
+// box sets row to the current row's values.
+func (r *Rows) box() {
+	if cap(r.row) < len(r.cells) {
+		r.row = make([]any, len(r.cells))
+	}
+	r.row = r.row[:len(r.cells)]
+	for i := range r.cells {
+		r.row[i] = r.cells[i].Value()
+	}
 }
 
 // Columns are the result's columns.
@@ -325,20 +357,50 @@ func (r *Rows) QueryID() string { return r.id }
 // float64 for the others, bool, string, time.Time for TIMESTAMP and DATE,
 // []any for arrays, and JSON-decoded values for complex types. The slice
 // is reused by Next.
-func (r *Rows) Values() []any { return r.row }
+//
+// The values are boxed into the slice only for a caller that asks for
+// them: once Values is called, Next fills the slice for every row after,
+// which costs an allocation for most values. Scan, which copies into typed
+// destinations, costs none.
+func (r *Rows) Values() []any {
+	if !r.hasRow {
+		return r.row
+	}
+	if !r.boxing {
+		r.boxing = true
+		r.box()
+	}
+	return r.row
+}
 
 // Scan copies the current row into dest, one per column: *any, *string,
 // the integer and float pointers, *bool, *time.Time, a sql.Scanner, or a
 // pointer to a pointer for NULL.
+//
+// A destination of a value's own Go type, such as *int64 for a BIGINT,
+// *float64 for a DOUBLE, *string for a VARCHAR, *time.Time for a
+// TIMESTAMP, or the sql.Null type of one, is set without boxing the value,
+// so scanning a row allocates nothing but the strings it copies out. A
+// *sql.RawBytes takes a VARCHAR into the bytes it already holds,
+// allocating nothing once it has grown; NULL makes it nil.
 func (r *Rows) Scan(dest ...any) error {
-	if r.row == nil {
+	if !r.hasRow {
 		return errors.New("druid: Scan called without a row")
 	}
-	if len(dest) != len(r.row) {
-		return fmt.Errorf("druid: Scan got %d destinations for %d columns", len(dest), len(r.row))
+	if len(dest) != len(r.cells) {
+		return fmt.Errorf("druid: Scan got %d destinations for %d columns", len(dest), len(r.cells))
 	}
 	for i, d := range dest {
-		if err := assign(d, r.row[i]); err != nil {
+		if r.cells[i].Scan(d) {
+			continue
+		}
+		var v any
+		if r.boxing {
+			v = r.row[i]
+		} else {
+			v = r.cells[i].Value()
+		}
+		if err := assign(d, v); err != nil {
 			return fmt.Errorf("druid: column %s: %w", r.columns[i].Name, err)
 		}
 	}

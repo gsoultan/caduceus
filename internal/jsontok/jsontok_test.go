@@ -97,3 +97,43 @@ func FuzzValidNumber(f *testing.F) {
 		}
 	})
 }
+
+// FuzzText checks that Text decodes a string token as encoding/json does,
+// and refuses one that encoding/json refuses.
+func FuzzText(f *testing.F) {
+	for _, s := range []string{`"plain"`, `"a\"b\\c\/d\b\f\n\r\t"`, `"é€"`, `"😀"`, `"\ud800"`, `"\ud800A"`, `"\udc00\ud800"`, "\"\xff\xfe\"", `"é"`, `"\x"`, `"\u12"`, "\"a\x01\"", `"a"b"`, `"\`} {
+		f.Add(s)
+	}
+	f.Fuzz(func(t *testing.T, s string) {
+		var want string
+		wantErr := json.Unmarshal([]byte(s), &want)
+		if len(s) < 2 || s[0] != '"' || s[len(s)-1] != '"' {
+			// A token is the string alone, as SplitArray cuts it.
+			return
+		}
+		buf := []byte("prefix")
+		got, grown, ok := Text([]byte(s), buf)
+		if string(grown[:6]) != "prefix" {
+			t.Fatalf("%q: Text overwrote the buffer's contents: %q", s, grown)
+		}
+		if ok != (wantErr == nil) {
+			t.Fatalf("%q: Text ok=%v, encoding/json error %v", s, ok, wantErr)
+		}
+		if ok && string(got) != want {
+			t.Fatalf("%q: Text = %q, encoding/json %q", s, got, want)
+		}
+	})
+}
+
+func TestTextAliases(t *testing.T) {
+	tok := []byte(`"plain é"`)
+	got, buf, ok := Text(tok, nil)
+	if !ok || string(got) != "plain é" || buf != nil || &got[0] != &tok[1] {
+		t.Fatalf("Text copied a token with nothing to decode: %q %v", got, ok)
+	}
+	if n := testing.AllocsPerRun(100, func() {
+		_, buf, _ = Text([]byte(`"a\nb"`), buf[:0])
+	}); n != 0 {
+		t.Fatalf("Text into a buffer with room allocated %v times", n)
+	}
+}
