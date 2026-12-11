@@ -89,7 +89,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        module: ['.', pebble, gss, benchmarks, tools/saslprep]
+        module: ['.', pebble, pebble/upgrade, gss, benchmarks, tools/saslprep]
     steps:
       - uses: actions/checkout@v5
       - uses: actions/setup-go@v6

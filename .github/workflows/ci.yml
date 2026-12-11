@@ -31,7 +31,7 @@ jobs:
             echo "::error::gofmt needed on:"; echo "$unformatted"; exit 1
           fi
       # The benchmarks are a module of their own, so vet them separately.
-      - run: go vet ./... && (cd benchmarks && go vet ./...) && (cd gss && go vet ./...) && (cd pebble && go vet ./...)
+      - run: go vet ./... && (cd benchmarks && go vet ./...) && (cd gss && go vet ./...) && (cd pebble && go vet ./...) && (cd pebble/upgrade && go vet ./...)
       - name: The core module requires nothing
         run: |
           if grep -q '^require' go.mod; then
@@ -45,7 +45,7 @@ jobs:
       # Pebble is embedded, so its tests need no server; the allocation counts
       # are checked without -race, which drops pooled objects at random.
       - name: Pebble
-        run: cd pebble && go test -race -count=1 ./... && go test -count=1 -run ZeroAlloc ./... && go test -run='^$' -bench=. -benchtime=100x ./...
+        run: cd pebble && go test -race -count=1 ./... && go test -count=1 -run ZeroAlloc ./... && go test -run='^$' -bench=. -benchtime=100x ./... && (cd upgrade && go test -race -count=1 ./...)
       # Consumers build for 32-bit targets (Android arm): a constant that
       # overflows int there is a compile error, not a warning.
       - name: 32-bit build

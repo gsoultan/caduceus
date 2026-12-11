@@ -64,6 +64,11 @@ type Config struct {
 	MemTableSize uint64
 	// MaxOpenFiles bounds the table files held open; Pebble's 1000 if zero.
 	MaxOpenFiles int
+	// L0CompactionThreshold is how many files level 0 may hold, counting
+	// overlapping ones, before it is compacted: Pebble's 4 if zero. Lower
+	// keeps fewer, smaller files there, for less read amplification and
+	// less disk held by overwritten values, at the cost of more compactions.
+	L0CompactionThreshold int
 	// Compression is how tables are compressed.
 	Compression Compression
 	// BloomBits is the bits per key of the Bloom filter each table carries,
@@ -84,8 +89,9 @@ type Config struct {
 //
 // followed by any of: memory, read_only, must_exist, sync (true by default),
 // disable_wal (true or false); cache_size, memtable_size (bytes, with an
-// optional KB, MB, GB, KiB, MiB or GiB); max_open_files; bloom_bits (bits
-// per key, 0 for no filter); and compression (none, fastest, balanced, good).
+// optional KB, MB, GB, KiB, MiB or GiB); max_open_files;
+// l0_compaction_threshold; bloom_bits (bits per key, 0 for no filter); and
+// compression (none, fastest, balanced, good).
 func ParseConfig(connString string) (*Config, error) {
 	scheme, rest, ok := strings.Cut(connString, ":")
 	if !ok || !strings.EqualFold(scheme, "pebble") {
@@ -142,6 +148,13 @@ func ParseConfig(connString string) (*Config, error) {
 				err = errors.New("negative")
 			}
 			c.MaxOpenFiles = int(n)
+		case "l0_compaction_threshold":
+			var n int64
+			n, err = strconv.ParseInt(v, 10, 32)
+			if err == nil && n < 0 {
+				err = errors.New("negative")
+			}
+			c.L0CompactionThreshold = int(n)
 		case "bloom_bits":
 			var n int64
 			n, err = strconv.ParseInt(v, 10, 16)
@@ -214,13 +227,14 @@ func parseSize(s string) (uint64, error) {
 // Pebble's own leaks its goroutine when Open fails.
 func (c *Config) options() (*pb.Options, io.Closer, error) {
 	o := &pb.Options{
-		ReadOnly:           c.ReadOnly,
-		ErrorIfNotExists:   c.MustExist,
-		DisableWAL:         c.DisableWAL,
-		CacheSize:          c.CacheSize,
-		MemTableSize:       c.MemTableSize,
-		MaxOpenFiles:       c.MaxOpenFiles,
-		FormatMajorVersion: pb.FormatDefault,
+		ReadOnly:              c.ReadOnly,
+		ErrorIfNotExists:      c.MustExist,
+		DisableWAL:            c.DisableWAL,
+		CacheSize:             c.CacheSize,
+		MemTableSize:          c.MemTableSize,
+		MaxOpenFiles:          c.MaxOpenFiles,
+		L0CompactionThreshold: c.L0CompactionThreshold,
+		FormatMajorVersion:    pb.FormatDefault,
 	}
 	if o.CacheSize == 0 {
 		o.CacheSize = defaultCacheSize
