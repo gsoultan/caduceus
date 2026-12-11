@@ -6,6 +6,7 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"github.com/gsoultan/caduceus/internal/numtext"
 	"math"
 	"strconv"
 	"time"
@@ -101,7 +102,7 @@ func (r *Rows) int64(i int) (int64, error) {
 		if err != nil {
 			return 0, err
 		}
-		return strconv.ParseInt(string(text), 10, 64)
+		return numtext.ParseInt(text, 64)
 	default:
 		return 0, fmt.Errorf("cannot read %s as an integer", col.DatabaseTypeName())
 	}
@@ -171,7 +172,7 @@ func (r *Rows) float64(i int) (float64, error) {
 		if err != nil {
 			return 0, err
 		}
-		return strconv.ParseFloat(string(text), 64)
+		return numtext.ParseFloat(text, 64)
 	}
 	return 0, fmt.Errorf("cannot read %s as a float", col.DatabaseTypeName())
 }

@@ -130,9 +130,6 @@ func (s *Conn) abandonOnPanic() {
 	}
 }
 
-// busy reports whether an exchange is open: a result not read to the end.
-func (s *Conn) busy() bool { return s.open }
-
 // exec runs a statement and discards its rows. Without arguments it goes over
 // the simple protocol, which is one round trip and allows several statements
 // separated by semicolons, as a migration script has, unless sql names a

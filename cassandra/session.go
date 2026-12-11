@@ -31,10 +31,14 @@ type Session struct {
 	byID        map[UUID]*host
 	replication map[string]replication // by keyspace
 
-	control   atomic.Pointer[conn]
-	next      atomic.Uint64
-	murmur3   bool
-	stop      chan struct{}
+	control atomic.Pointer[conn]
+	next    atomic.Uint64
+	murmur3 bool
+	stop    chan struct{}
+	// life ends when the session closes, and with it every dial and reload
+	// running in the background.
+	life      context.Context
+	end       context.CancelFunc
 	refreshMu sync.Mutex
 
 	// queuedMu guards queued, the reloads events asked for that are
@@ -88,12 +92,14 @@ func ConnectConfig(ctx context.Context, config *Config) (*Session, error) {
 		return nil, errors.New("cassandra: no hosts configured")
 	}
 	s := &Session{config: config.withDefaults(), hosts: map[string]*host{}, stop: make(chan struct{})}
+	s.life, s.end = context.WithCancel(context.Background())
 	s.keyspace = s.config.Keyspace
 	for _, h := range s.config.Hosts {
 		addr := s.config.address(h)
 		s.hosts[addr] = &host{addr: addr}
 	}
 	if err := s.connectControl(ctx); err != nil {
+		s.end()
 		return nil, err
 	}
 	go s.watchControl()
@@ -125,6 +131,15 @@ func (s *Session) connectControl(ctx context.Context) error {
 		if old := s.control.Swap(c); old != nil {
 			old.close(nil)
 		}
+		// Close may have run while this connection was being opened, after
+		// it closed the control connection it found: this one is then
+		// nobody's to close.
+		if s.isClosed() {
+			if s.control.CompareAndSwap(c, nil) {
+				c.close(nil)
+			}
+			return &connError{addr: h.addr, err: ErrClosed}
+		}
 		return nil
 	}
 	if len(errs) == 0 {
@@ -138,13 +153,16 @@ func (s *Session) watchControl() {
 	backoff := time.Second
 	for {
 		c := s.control.Load()
+		if c == nil { // closed
+			return
+		}
 		select {
 		case <-s.stop:
 			return
 		case <-c.done:
 		}
 		for {
-			ctx, cancel := context.WithTimeout(context.Background(), s.config.ConnectTimeout)
+			ctx, cancel := context.WithTimeout(s.lifetime(), s.config.ConnectTimeout)
 			err := s.connectControl(ctx)
 			cancel()
 			if err == nil {
@@ -230,7 +248,7 @@ func (s *Session) queue(key string, settle func(), reload func(context.Context, 
 			s.queuedMu.Lock()
 			s.queued[key] = false
 			s.queuedMu.Unlock()
-			ctx, cancel := context.WithTimeout(context.Background(), s.config.ConnectTimeout)
+			ctx, cancel := context.WithTimeout(s.lifetime(), s.config.ConnectTimeout)
 			if c := s.control.Load(); c != nil {
 				reload(ctx, c)
 			}
@@ -467,18 +485,6 @@ func (s *Session) queryOn(ctx context.Context, c *conn, cql string) ([]map[strin
 	return out, res.err
 }
 
-func dedupe(hosts []*host) []*host {
-	seen := map[*host]bool{}
-	out := hosts[:0:0]
-	for _, h := range hosts {
-		if !seen[h] {
-			seen[h] = true
-			out = append(out, h)
-		}
-	}
-	return out
-}
-
 // conn returns a connection to h, on the shard given if h is a ScyllaDB
 // node and has one there, dialling another if it has fewer than it should.
 func (s *Session) conn(ctx context.Context, t target) (*conn, error) {
@@ -573,7 +579,7 @@ func (s *Session) dialHost(ctx context.Context, h *host) (*conn, error) {
 // fill dials the connections h lacks in the background: one, or, to a
 // ScyllaDB node, one to each shard that has none.
 func (s *Session) fill(h *host) {
-	ctx, cancel := context.WithTimeout(context.Background(), s.config.ConnectTimeout)
+	ctx, cancel := context.WithTimeout(s.lifetime(), s.config.ConnectTimeout)
 	defer cancel()
 	h.mu.Lock()
 	sh := h.sharding
@@ -681,13 +687,32 @@ func (s *Session) Close() error {
 	hosts := s.hosts
 	s.mu.Unlock()
 	close(s.stop)
-	if c := s.control.Load(); c != nil {
+	if s.end != nil {
+		s.end()
+	}
+	if c := s.control.Swap(nil); c != nil {
 		c.close(nil)
 	}
 	for _, h := range hosts {
 		h.closeAll()
 	}
 	return nil
+}
+
+// isClosed reports whether Close has been called.
+func (s *Session) isClosed() bool {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.closed
+}
+
+// lifetime is the context of the session's background work, which Close
+// ends.
+func (s *Session) lifetime() context.Context {
+	if s.life == nil {
+		return context.Background()
+	}
+	return s.life
 }
 
 // Keyspace is the session's current keyspace.

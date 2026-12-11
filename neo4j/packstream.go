@@ -10,6 +10,8 @@ import (
 	"reflect"
 	"sort"
 	"time"
+
+	"github.com/gsoultan/caduceus/internal/intern"
 )
 
 // PackStream markers.
@@ -441,6 +443,9 @@ func wallSeconds(t time.Time) (int64, int64) {
 type unpacker struct {
 	buf []byte
 	pos int
+	// names, if set, interns map keys and node labels, which repeat from
+	// one record to the next.
+	names *intern.Table
 }
 
 func (u *unpacker) fail() error {
@@ -655,7 +660,126 @@ func (u *unpacker) key() (string, error) {
 		}
 	}
 	b, err := u.need(n)
+	if err != nil {
+		return "", err
+	}
+	return u.name(b), nil
+}
+
+// name is b as a string, interned when the unpacker has a table.
+func (u *unpacker) name(b []byte) string {
+	if u.names != nil {
+		return u.names.String(b)
+	}
+	return string(b)
+}
+
+// int reads an integer without boxing it.
+func (u *unpacker) int() (int64, error) {
+	marker, err := u.byte()
+	if err != nil {
+		return 0, err
+	}
+	switch {
+	case marker < 0x80:
+		return int64(marker), nil
+	case marker >= 0xF0:
+		return int64(int8(marker)), nil
+	}
+	var size int
+	switch marker {
+	case markerInt8:
+		size = 1
+	case markerInt16:
+		size = 2
+	case markerInt32:
+		size = 4
+	case markerInt64:
+		size = 8
+	default:
+		return 0, u.fail()
+	}
+	b, err := u.need(size)
+	if err != nil {
+		return 0, err
+	}
+	switch size {
+	case 1:
+		return int64(int8(b[0])), nil
+	case 2:
+		return int64(int16(binary.BigEndian.Uint16(b))), nil
+	case 4:
+		return int64(int32(binary.BigEndian.Uint32(b))), nil
+	}
+	return int64(binary.BigEndian.Uint64(b)), nil
+}
+
+// str reads a string without boxing it.
+func (u *unpacker) str() (string, error) {
+	marker, err := u.byte()
+	if err != nil {
+		return "", err
+	}
+	n := int(marker & 0x0F)
+	if marker&0xF0 != 0x80 {
+		if n, err = u.length(marker, markerString8, markerStr16, markerStr32); err != nil {
+			return "", err
+		}
+	}
+	b, err := u.need(n)
 	return string(b), err
+}
+
+// nameList reads a list of strings, such as a node's labels, straight into a
+// []string, each interned.
+func (u *unpacker) nameList() ([]string, error) {
+	marker, err := u.byte()
+	if err != nil {
+		return nil, err
+	}
+	n := int(marker & 0x0F)
+	if marker&0xF0 != 0x90 {
+		if n, err = u.length(marker, markerList8, markerList16, markerList32); err != nil {
+			return nil, err
+		}
+	}
+	if n > len(u.buf)-u.pos {
+		return nil, u.fail()
+	}
+	list := make([]string, n)
+	for i := range list {
+		if list[i], err = u.key(); err != nil {
+			return nil, err
+		}
+	}
+	return list, nil
+}
+
+// node reads a node's n fields, 3 or 4, into a Node without the []any of
+// fields a structure is otherwise read into first.
+func (u *unpacker) node(n, depth int) (Node, error) {
+	var node Node
+	var err error
+	if node.ID, err = u.int(); err != nil {
+		return Node{}, err
+	}
+	if node.Labels, err = u.nameList(); err != nil {
+		return Node{}, err
+	}
+	props, err := u.value(depth + 1)
+	if err != nil {
+		return Node{}, err
+	}
+	var ok bool
+	if node.Props, ok = props.(map[string]any); !ok {
+		return Node{}, u.fail()
+	}
+	if n == 4 {
+		if node.ElementID, err = u.str(); err != nil {
+			return Node{}, err
+		}
+	}
+	return node, nil
 }
 
 // fields reads a structure's n fields.
@@ -664,6 +788,13 @@ func (u *unpacker) fields(n, depth int) ([]any, error) {
 }
 
 func (u *unpacker) structure(n int, tag byte, depth int) (any, error) {
+	if tag == tagNode && (n == 3 || n == 4) {
+		node, err := u.node(n, depth)
+		if err != nil {
+			return nil, err
+		}
+		return node, nil
+	}
 	f, err := u.fields(n, depth)
 	if err != nil {
 		return nil, err

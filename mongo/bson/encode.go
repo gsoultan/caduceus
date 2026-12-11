@@ -39,8 +39,6 @@ var (
 	typeA              = reflect.TypeFor[A]()
 	typeRaw            = reflect.TypeFor[Raw]()
 	typeRawValue       = reflect.TypeFor[RawValue]()
-	typeBytes          = reflect.TypeFor[[]byte]()
-	typeAny            = reflect.TypeFor[any]()
 	typeMarshaler      = reflect.TypeFor[Marshaler]()
 	typeValueMarshaler = reflect.TypeFor[ValueMarshaler]()
 )

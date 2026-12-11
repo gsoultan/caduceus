@@ -113,11 +113,3 @@ func (s *structInfo) add(t reflect.Type, prefix []int, seen map[reflect.Type]boo
 	}
 	return nil
 }
-
-// fieldByIndex walks to a field, allocating nil embedded pointers when alloc.
-func fieldByIndex(v reflect.Value, index []int) reflect.Value {
-	for _, i := range index {
-		v = v.Field(i)
-	}
-	return v
-}

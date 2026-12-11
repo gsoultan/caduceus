@@ -15,6 +15,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/gsoultan/caduceus/internal/intern"
 	"github.com/gsoultan/caduceus/internal/liveness"
 	"github.com/gsoultan/caduceus/internal/sockio"
 )
@@ -66,6 +67,9 @@ type Conn struct {
 	header [2]byte
 	// u reads c.msg.
 	u unpacker
+	// names are the map keys and labels the connection has read, kept so
+	// that each is allocated once rather than once a record.
+	names intern.Table
 
 	w watcher
 
@@ -325,7 +329,7 @@ func (c *Conn) read() (byte, *unpacker, error) {
 			return 0, nil, err
 		}
 	}
-	c.u = unpacker{buf: c.msg}
+	c.u = unpacker{buf: c.msg, names: &c.names}
 	u := &c.u
 	_, tag, err := u.structHeader()
 	if err != nil {

@@ -4,8 +4,10 @@ package clickhouse
 
 import (
 	"bytes"
+	"encoding/binary"
 	"errors"
 	"io"
+	"math"
 	"math/big"
 	"net"
 	"net/netip"
@@ -75,7 +77,7 @@ var sampleColumns = []sampleColumn{
 	{"FixedString(3)", []any{"ab\x00", "xyz"}},
 	{"Enum8('a' = 1, 'b,c' = -2)", []any{"a", "b,c"}},
 	{"Bool", []any{true, false}},
-	{"Float32", []any{float32(1.5), float32(-0)}},
+	{"Float32", []any{float32(1.5), float32(math.Copysign(0, -1))}},
 	{"Tuple(String, Int32)", []any{[]any{"t", int32(1)}, []any{"u", int32(-1)}}},
 	{"Tuple(a String, b Array(UInt16))", []any{[]any{"t", []uint16{1, 2}}, []any{"", []uint16{}}}},
 	{"Nullable(Nothing)", []any{nil, nil}},
@@ -271,6 +273,7 @@ func TestScanDestinations(t *testing.T) {
 	if err := r.begin(); err != nil {
 		t.Fatal(err)
 	}
+	//lint:ignore SA4000 two rows: each Next reads one
 	if !r.Next() || !r.Next() {
 		t.Fatal(r.Err())
 	}
@@ -651,3 +654,5 @@ func TestClaimedRowsCostNothing(t *testing.T) {
 		t.Errorf("reading the block allocated %d bytes", grown)
 	}
 }
+
+func appendUint32(b []byte, v uint32) []byte { return binary.LittleEndian.AppendUint32(b, v) }

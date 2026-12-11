@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
+	"github.com/gsoultan/caduceus/internal/numtext"
 	"math"
 	"strconv"
 	"strings"
@@ -212,7 +213,7 @@ func scanVectorText(oid uint32, format int16, src []byte, dst []float32, destina
 		for end < len(body) && body[end] != ',' {
 			end++
 		}
-		value, err := strconv.ParseFloat(string(bytes.TrimSpace(body[:end])), 32)
+		value, err := numtext.ParseFloat(bytes.TrimSpace(body[:end]), 32)
 		if err != nil {
 			return nil, errVector
 		}

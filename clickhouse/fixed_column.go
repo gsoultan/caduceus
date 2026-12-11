@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"math"
 	"math/big"
-	"net"
 	"net/netip"
 	"reflect"
 	"strconv"
@@ -343,7 +342,6 @@ var (
 	typeAddr     = reflect.TypeFor[netip.Addr]()
 	typeString   = reflect.TypeFor[string]()
 	typeAny      = reflect.TypeFor[any]()
-	typeIP       = reflect.TypeFor[net.IP]()
 )
 
 func (col *fixedColumn) scanType() reflect.Type {

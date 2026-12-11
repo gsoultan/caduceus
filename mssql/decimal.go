@@ -4,6 +4,7 @@ package mssql
 
 import (
 	"encoding/binary"
+	"github.com/gsoultan/caduceus/internal/numtext"
 	"math"
 	"math/bits"
 	"strconv"
@@ -90,7 +91,7 @@ func scaledFloat(negative bool, hi, lo uint64, scale int) float64 {
 		f = float64(lo) / pow10[scale]
 	} else {
 		var buf [48]byte
-		f, _ = strconv.ParseFloat(string(appendScaled(buf[:0], false, hi, lo, scale)), 64)
+		f, _ = numtext.ParseFloat(appendScaled(buf[:0], false, hi, lo, scale), 64)
 	}
 	if negative {
 		return -f

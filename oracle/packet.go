@@ -332,18 +332,6 @@ func (t *transport) putUB(v uint64) {
 	t.out = append(t.out, b[i:]...)
 }
 
-// putSB writes a signed integer compressed: the length byte's top bit
-// marks a negative.
-func (t *transport) putSB(v int64) {
-	if v >= 0 {
-		t.putUB(uint64(v))
-		return
-	}
-	start := len(t.out)
-	t.putUB(uint64(-v))
-	t.out[start] |= 0x80
-}
-
 func (t *transport) putU16(v uint16) { t.out = binary.BigEndian.AppendUint16(t.out, v) }
 func (t *transport) putU32(v uint32) { t.out = binary.BigEndian.AppendUint32(t.out, v) }
 

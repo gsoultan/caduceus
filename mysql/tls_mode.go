@@ -29,5 +29,3 @@ const (
 func (m TLSMode) wanted() bool { return m != TLSDisabled }
 
 func (m TLSMode) required() bool { return m >= TLSRequired }
-
-func (m TLSMode) verifies() bool { return m >= TLSVerifyCA }

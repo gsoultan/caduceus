@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"github.com/gsoultan/caduceus/internal/numtext"
 	"regexp"
 	"strconv"
 	"strings"
@@ -47,7 +48,7 @@ func IdentifySystem(ctx context.Context, conn *wire.Conn) (SystemIdentity, error
 	if err != nil {
 		return SystemIdentity{}, err
 	}
-	timeline, err := strconv.ParseInt(string(row[1]), 10, 32)
+	timeline, err := numtext.ParseInt(row[1], 32)
 	if err != nil {
 		return SystemIdentity{}, ErrMalformed
 	}
@@ -168,7 +169,7 @@ func ReadReplicationSlot(ctx context.Context, conn *wire.Conn, name string) (Slo
 		}
 	}
 	if row[2] != nil {
-		timeline, err := strconv.ParseInt(string(row[2]), 10, 32)
+		timeline, err := numtext.ParseInt(row[2], 32)
 		if err != nil {
 			return SlotState{}, ErrMalformed
 		}

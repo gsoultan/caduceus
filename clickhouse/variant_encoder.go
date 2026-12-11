@@ -100,7 +100,7 @@ func (e *variantEncoder) append(v any) error {
 // naturalType is the ClickHouse type a Go value is written as when nothing
 // else says which.
 func naturalType(v any) (string, bool) {
-	switch v.(type) {
+	switch v := v.(type) {
 	case string, []byte, json.RawMessage:
 		return "String", true
 	case bool:
@@ -132,7 +132,7 @@ func naturalType(v any) (string, bool) {
 	case *big.Int:
 		return "Int256", true
 	case netip.Addr:
-		if v.(netip.Addr).Is4() {
+		if v.Is4() {
 			return "IPv4", true
 		}
 		return "IPv6", true

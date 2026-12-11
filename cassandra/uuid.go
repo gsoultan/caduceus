@@ -100,7 +100,7 @@ func TimeUUID(t time.Time) UUID {
 		_, _ = rand.Read(timeUUID.node[:])
 		timeUUID.node[2] |= 0x01 // a multicast node: not a real MAC address
 	}
-	if ticks <= timeUUID.last && t.Sub(time.Now()).Abs() < time.Second {
+	if ticks <= timeUUID.last && time.Until(t).Abs() < time.Second {
 		ticks = timeUUID.last + 1
 	}
 	if ticks > timeUUID.last {

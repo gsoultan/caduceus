@@ -23,7 +23,7 @@ type layoutUser struct {
 	UserName string `db:"login"`
 	Email    *string
 	Secret   string `db:"-"`
-	internal int
+	internal int    //lint:ignore U1000 an unexported field, which the mapping must leave out
 	layoutAudit
 	Home layoutAddress `db:"home"`
 }

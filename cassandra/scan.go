@@ -48,7 +48,6 @@ func scanValue(t *Type, b []byte, dest any) error {
 }
 
 var (
-	timeType     = reflect.TypeFor[time.Time]()
 	durationType = reflect.TypeFor[time.Duration]()
 	bigIntType   = reflect.TypeFor[big.Int]()
 	ipType       = reflect.TypeFor[net.IP]()
