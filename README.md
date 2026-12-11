@@ -1239,12 +1239,13 @@ err = db.Write(ctx, func(b *pebble.Batch) error { // atomic: all or none
 
 | | |
 | :--- | :--- |
-| **Open** | `pebble:///abs/dir`, `pebble://rel/dir` or `pebble:rel/dir`, `pebble://?memory=true`; `sync` (true by default; false acknowledges a write before it reaches the disk), `read_only`, `must_exist`, `disable_wal`, `cache_size` and `memtable_size` (with `KiB`, `MiB`, `GiB` …), `max_open_files`, `bloom_bits`, `compression` (`none`, `fastest`, `balanced`, `good`). `Config.Options` sets anything else on Pebble's own `Options` |
+| **Open** | `pebble:///abs/dir`, `pebble://rel/dir` or `pebble:rel/dir`, `pebble://?memory=true`; `sync` (true by default; false acknowledges a write before it reaches the disk), `read_only`, `must_exist`, `disable_wal`, `cache_size` and `memtable_size` (with `KiB`, `MiB`, `GiB` …), `max_open_files`, `l0_compaction_threshold`, `bloom_bits`, `compression` (`none`, `fastest`, `balanced`, `good`). `Config.Options` sets anything else on Pebble's own `Options` |
 | **Reads** | `Get` (a copy), `AppendGet` into the caller's buffer, `GetFunc` with the value in place, `Has`; `Scan` over a `Range` (bounds, prefix, reverse, limit) with a callback, `ErrStop` to end it; `NewIterator` with `Next`, `Seek`, `Key`, `Value`; `NewSnapshot` for reads of one moment, with the same methods |
 | **Writes** | `Set`, `Delete`, `DeleteRange`; `NewBatch` and `Write` for atomic batches, whose buffer is reused from one `Commit` to the next; `Flush`, `Compact`, `Checkpoint` (an online backup, hard-linked), `Metrics` |
 | **Defaults** | A 64 MiB block cache: Pebble's 8 MiB is less than its memtables reserve from it, so nothing is cached and every read decompresses its blocks again. A 10-bit Bloom filter on every table, zstd on the two lowest levels where most data lives, and the newest table format for a new store (an existing one is not moved). On 200,000 keys across several tables, a read is 6.5 times as fast as on Pebble's defaults (2.3 µs against 15 µs) |
 | **Safety** | What Pebble panics on is an error here: a call after `Close` is `ErrClosed`, a batch past Pebble's 4 GiB limit `ErrTooLarge`, an iterator or batch used after its `Close` does nothing. `Close` waits for the calls in flight, and refuses with `ErrOpenHandles` while an iterator, snapshot or batch is open, since Pebble cannot close under them. A panic in a `Scan`, `GetFunc` or `Write` callback releases what it held. Pebble's disk-health goroutine, which Pebble leaks when `Open` fails, is stopped |
 | **Allocation** | `AppendGet`, `GetFunc`, `Has`, `Set`, `Delete`, forward `Scan`s and a batch's writes and `Commit` allocate nothing of their own (tested). A read that reaches a table costs 16 bytes inside Pebble, as Pebble's own `Get` does. Each call costs a read lock and a context check over calling Pebble directly; the benchmarks run every operation both ways |
+| **Pebble v1 stores** | Pebble v2 opens no store older than format 13, and Pebble v1 made every store at format 1 unless told otherwise. `NewDB` refuses such a store with `ErrFormatTooOld` before Pebble does, and never writes to it. The module `caduceus/pebble/upgrade`, which links Pebble v1 and so is a module of its own, moves it forward in place: `upgrade.Upgrade(ctx, dir)` ratchets it to Pebble v1's newest format, which v2 reads, without copying the keys, and does nothing to a store that needs nothing |
 
 ## Qdrant
 
@@ -1559,6 +1560,7 @@ NEBULA_URL='nebula://root:nebula@127.0.0.1:9669' NEBULA_STORAGE=storaged0:9779 g
 DRUID_URL='druid://127.0.0.1:8888' go test -race ./druid/...  # Druid
 REDIS_URL='redis://:pass@127.0.0.1:6379' go test -race ./redis/...  # Redis
 (cd pebble && go test -race ./... && go test -bench . -benchmem ./...)  # Pebble, embedded: no server needed
+(cd pebble/upgrade && go test -race ./...)  # moving a Pebble v1 store forward
 QDRANT_URL='qdrant://127.0.0.1:6334?api_key=…' go test -race ./qdrant/...  # Qdrant
 MILVUS_URL='milvus://root:Milvus@127.0.0.1:19530' go test -race ./milvus/...  # Milvus
 WEAVIATE_URL='weaviate://key@127.0.0.1:8080' go test -race ./weaviate/...  # Weaviate

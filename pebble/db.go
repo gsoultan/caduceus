@@ -49,6 +49,11 @@ func NewDB(ctx context.Context, config *Config) (*DB, error) {
 	dir := config.Dir
 	if config.InMemory {
 		dir = ""
+	} else if err := checkFormat(dir); err != nil {
+		if fsCloser != nil {
+			fsCloser.Close()
+		}
+		return nil, err
 	}
 	db, err := pb.Open(dir, opts)
 	if err != nil {
