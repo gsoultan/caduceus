@@ -185,13 +185,6 @@ func (c *cache) push(p Push) {
 	c.clear()
 }
 
-// cacheFill is a GetCached miss in flight: CLIENT CACHING YES, GET and
-// PTTL, whose replies the reader caches as it reads them.
-type cacheFill struct {
-	key string
-	gen uint64
-}
-
 // CacheStat is how client-side caching has done.
 type CacheStat struct {
 	// Misses counts GetCached's reads the cache could not serve.

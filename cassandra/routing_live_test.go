@@ -304,16 +304,17 @@ func nodeSharding(t *testing.T, s *Session) *sharding {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
 	defer cancel()
-	for _, tg := range s.candidates(nil) {
-		if _, err := s.conn(ctx, tg); err != nil {
-			t.Fatal(err)
-		}
-		tg.h.mu.Lock()
-		sh := tg.h.sharding
-		tg.h.mu.Unlock()
-		return sh
+	candidates := s.candidates(nil)
+	if len(candidates) == 0 {
+		return nil
 	}
-	return nil
+	tg := candidates[0]
+	if _, err := s.conn(ctx, tg); err != nil {
+		t.Fatal(err)
+	}
+	tg.h.mu.Lock()
+	defer tg.h.mu.Unlock()
+	return tg.h.sharding
 }
 
 func must[T any](v T, err error) T {

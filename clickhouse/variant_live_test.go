@@ -52,11 +52,10 @@ func TestLiveVariantDynamicJSON(t *testing.T) {
 		t.Fatal(err)
 	}
 	type row struct {
-		v, d    any
-		dt      string
-		j       string
-		ja      any
-		jParsed map[string]any
+		v, d any
+		dt   string
+		j    string
+		ja   any
 	}
 	var got []row
 	for r.Next() {

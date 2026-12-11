@@ -47,7 +47,6 @@ type topology struct {
 	servers       map[string]*server
 	changed       chan struct{}
 	closed        bool
-	err           error
 	// sessionTimeout is the smallest logicalSessionTimeoutMinutes of the
 	// data-bearing servers.
 	sessionTimeout int64

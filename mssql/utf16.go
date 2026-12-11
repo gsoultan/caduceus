@@ -11,20 +11,45 @@ import (
 
 // decodeUTF16 reads UTF-16LE, as nvarchar and every string of the protocol
 // is. ASCII, the common case, is narrowed byte by byte without a rune slice.
+// The result is allocated once, whatever the text: a short string is
+// narrowed on the stack first, so one that turns out not to be ASCII does
+// not pay for a buffer it then outgrows.
 func decodeUTF16(b []byte) string {
 	n := len(b) / 2
 	if n == 0 {
 		return ""
 	}
 	b = b[:2*n]
+	if n <= shortUTF16 {
+		var buf [shortUTF16]byte
+		i := narrowASCII(buf[:n], b)
+		if i == n {
+			return string(buf[:n])
+		}
+		return decodeUTF16Slow(buf[:i], b[2*i:])
+	}
 	out := make([]byte, n)
+	i := narrowASCII(out, b)
+	if i == n {
+		return unsafe.String(unsafe.SliceData(out), n)
+	}
+	return decodeUTF16Slow(out[:i], b[2*i:])
+}
+
+// shortUTF16 is the most code units decodeUTF16 narrows on the stack.
+const shortUTF16 = 64
+
+// narrowASCII narrows the code units of b into out, len(out) of them, for as
+// long as they are ASCII, and returns how many it narrowed.
+func narrowASCII(out, b []byte) int {
+	n := len(out)
 	// Four code units at a time: a word with no bit above 0x7f in any unit
 	// is four ASCII characters.
 	i := 0
 	for ; i+4 <= n; i += 4 {
 		v := binary.LittleEndian.Uint64(b[2*i:])
 		if v&0xff80ff80ff80ff80 != 0 {
-			return decodeUTF16Slow(out[:i], b[2*i:])
+			break
 		}
 		o := out[i : i+4 : i+4]
 		o[0], o[1], o[2], o[3] = byte(v), byte(v>>16), byte(v>>32), byte(v>>48)
@@ -32,11 +57,11 @@ func decodeUTF16(b []byte) string {
 	for ; i < n; i++ {
 		u := binary.LittleEndian.Uint16(b[2*i:])
 		if u >= 0x80 {
-			return decodeUTF16Slow(out[:i], b[2*i:])
+			return i
 		}
 		out[i] = byte(u)
 	}
-	return unsafe.String(unsafe.SliceData(out), n)
+	return n
 }
 
 // decodeUTF16Slow decodes b, which is not all ASCII, after the ASCII prefix

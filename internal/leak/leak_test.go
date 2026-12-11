@@ -8,7 +8,7 @@ import (
 )
 
 func TestNilTrackerDoesNothing(t *testing.T) {
-	var tracker *Tracker = New(0, nil)
+	tracker := New(0, nil)
 	if tracker != nil {
 		t.Fatal("New(0) made a Tracker")
 	}

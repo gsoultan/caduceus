@@ -6,7 +6,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
-	"strconv"
+	"github.com/gsoultan/caduceus/internal/numtext"
 	"time"
 
 	"github.com/gsoultan/caduceus/internal/jsontok"
@@ -64,11 +64,11 @@ func rawValue(col Column, tok []byte) (any, error) {
 		}
 		switch col.SQLType {
 		case "BIGINT", "INTEGER", "SMALLINT", "TINYINT":
-			return strconv.ParseInt(string(tok), 10, 64)
+			return numtext.ParseInt(tok, 64)
 		case "DOUBLE", "FLOAT", "REAL", "DECIMAL":
-			return strconv.ParseFloat(string(tok), 64)
+			return numtext.ParseFloat(tok, 64)
 		case "TIMESTAMP", "DATE":
-			ms, err := strconv.ParseInt(string(tok), 10, 64)
+			ms, err := numtext.ParseInt(tok, 64)
 			if err != nil {
 				return nil, err
 			}

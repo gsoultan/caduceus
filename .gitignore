@@ -3,3 +3,6 @@
 *.out
 *.prof
 testdata/fuzz/
+# Local tool output, never part of the module.
+dump.rdb
+graphify-out/

@@ -7,8 +7,8 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"github.com/gsoultan/caduceus/internal/numtext"
 	"io"
-	"strconv"
 	"time"
 
 	"github.com/gsoultan/caduceus/wire"
@@ -115,7 +115,7 @@ func position(columns [][]byte) (LSN, int32, error) {
 	if err != nil {
 		return 0, 0, err
 	}
-	timeline, err := strconv.ParseInt(string(columns[1]), 10, 32)
+	timeline, err := numtext.ParseInt(columns[1], 32)
 	if err != nil {
 		return 0, 0, fmt.Errorf("%w: timeline %q", ErrMalformed, columns[1])
 	}
@@ -131,14 +131,14 @@ func (s *backupStream) tablespace(columns [][]byte) error {
 	}
 	space := Tablespace{Location: string(columns[1]), Size: -1}
 	if columns[0] != nil {
-		oid, err := strconv.ParseUint(string(columns[0]), 10, 32)
+		oid, err := numtext.ParseUint(columns[0], 32)
 		if err != nil {
 			return fmt.Errorf("%w: tablespace %q", ErrMalformed, columns[0])
 		}
 		space.OID = uint32(oid)
 	}
 	if columns[2] != nil {
-		kilobytes, err := strconv.ParseInt(string(columns[2]), 10, 64)
+		kilobytes, err := numtext.ParseInt(columns[2], 64)
 		if err != nil {
 			return fmt.Errorf("%w: size %q", ErrMalformed, columns[2])
 		}

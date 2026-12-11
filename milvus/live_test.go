@@ -125,7 +125,7 @@ func TestLiveInsertSearchQuery(t *testing.T) {
 	if err := c.LoadCollection(ctx, name); err != nil {
 		t.Fatal(err)
 	}
-	res, err := c.Insert(ctx, name, "",
+	_, err = c.Insert(ctx, name, "",
 		Int64Column("id", []int64{1, 2, 3, -4}),
 		BoolColumn("ok", []bool{true, false, true, false}),
 		FloatColumn("f", []float32{1.5, 2.5, 3.5, -4.5}),
@@ -139,7 +139,7 @@ func TestLiveInsertSearchQuery(t *testing.T) {
 	if err == nil {
 		t.Fatal("an Array column with no rows was accepted")
 	}
-	res, err = c.Insert(ctx, name, "",
+	res, err := c.Insert(ctx, name, "",
 		Int64Column("id", []int64{1, 2, 3, -4}),
 		BoolColumn("ok", []bool{true, false, true, false}),
 		FloatColumn("f", []float32{1.5, 2.5, 3.5, -4.5}),

@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/gsoultan/caduceus/internal/numtext"
 	"math"
 	"strconv"
 	"strings"
@@ -409,9 +410,9 @@ func (t *Type) convertJSON(tok []byte) (any, error) {
 		}
 		switch t.Name {
 		case "tinyint", "smallint", "integer", "bigint":
-			return strconv.ParseInt(string(tok), 10, 64)
+			return numtext.ParseInt(tok, 64)
 		case "real", "double":
-			return strconv.ParseFloat(string(tok), 64)
+			return numtext.ParseFloat(tok, 64)
 		}
 		return t.convert(json.Number(tok))
 	}

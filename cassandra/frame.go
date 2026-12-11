@@ -147,15 +147,7 @@ func (r *reader) int() int32 {
 	return 0
 }
 
-func (r *reader) long() int64 {
-	if v := r.take(8); v != nil {
-		return int64(binary.BigEndian.Uint64(v))
-	}
-	return 0
-}
-
 func (r *reader) string() string     { return string(r.take(int(r.short()))) }
-func (r *reader) longString() string { return string(r.take(int(r.int()))) }
 func (r *reader) shortBytes() []byte { return r.take(int(r.short())) }
 
 // bytes reads [bytes]; null is nil, and an empty value a non-nil empty slice.

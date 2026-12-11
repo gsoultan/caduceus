@@ -6,6 +6,7 @@ import (
 	"bufio"
 	"errors"
 	"fmt"
+	"github.com/gsoultan/caduceus/internal/numtext"
 	"math"
 	"math/big"
 	"net"
@@ -341,7 +342,7 @@ func (r *reader) line() ([]byte, error) {
 }
 
 func parseInt(b []byte) (int64, error) {
-	n, err := strconv.ParseInt(string(b), 10, 64)
+	n, err := numtext.ParseInt(b, 64)
 	if err != nil {
 		return 0, fmt.Errorf("%w: bad number %q", ErrProtocol, truncate(b))
 	}
@@ -408,7 +409,7 @@ func (r *reader) valueOf(line []byte, depth int) (any, error) {
 		case "nan":
 			return math.NaN(), nil
 		}
-		f, err := strconv.ParseFloat(string(rest), 64)
+		f, err := numtext.ParseFloat(rest, 64)
 		if err != nil {
 			return nil, fmt.Errorf("%w: bad double %q", ErrProtocol, truncate(rest))
 		}
@@ -764,33 +765,6 @@ func (r *reader) arenaString(a *arena) (string, bool, error) {
 	}
 	s, err := r.stringOf(line)
 	return s, false, err
-}
-
-// stringElem reads an element of an aggregate as a string.
-func (r *reader) stringElem() (string, error) {
-	line, err := r.line()
-	if err != nil {
-		return "", err
-	}
-	if len(line) > 0 {
-		switch line[0] {
-		case '+':
-			return string(line[1:]), nil
-		case '$':
-			n, err := parseInt(line[1:])
-			if err != nil {
-				return "", err
-			}
-			if n < 0 {
-				return "", nil
-			}
-			if n > MaxBulkLen {
-				return "", fmt.Errorf("%w: a bulk string of %d bytes", ErrProtocol, n)
-			}
-			return r.bulk(int(n))
-		}
-	}
-	return r.stringOf(line)
 }
 
 // stringOf reads the element whose first line is line, which is not a

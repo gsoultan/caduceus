@@ -1,6 +1,6 @@
 module github.com/gsoultan/caduceus/gss
 
-go 1.27.4
+go 1.27.5
 
 require (
 	github.com/gsoultan/caduceus v0.1.2-0.20261128090005-c5e79023c02b

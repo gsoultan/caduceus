@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"encoding/hex"
 	"fmt"
+	"github.com/gsoultan/caduceus/internal/numtext"
 	"math"
 	"strconv"
 	"strings"
@@ -77,7 +78,7 @@ func parseFloat(src []byte) (float64, error) {
 	if f, ok := parseDecimalFast(src); ok {
 		return f, nil
 	}
-	return strconv.ParseFloat(string(src), 64)
+	return numtext.ParseFloat(src, 64)
 }
 
 // exactPow10 holds the powers of ten a float64 represents exactly.

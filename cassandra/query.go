@@ -154,7 +154,6 @@ type Iter struct {
 	err      error
 	done     bool
 	warnings []string
-	applied  *bool
 	traceIDs []UUID
 }
 

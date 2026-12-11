@@ -50,7 +50,7 @@ func fake(t *testing.T, body string, status int) (*Client, *atomic.Int32, *[]map
 }
 
 func TestRows(t *testing.T) {
-	c, deletes, bodies := fake(t, header+`["2026-01-02T03:04:05.006Z",7,"x",NaN,[1,2],1]`+"\n"+`[1700000000000,null,"y","Infinity",null,false]`+"\n\n", 0)
+	c, _, bodies := fake(t, header+`["2026-01-02T03:04:05.006Z",7,"x",NaN,[1,2],1]`+"\n"+`[1700000000000,null,"y","Infinity",null,false]`+"\n\n", 0)
 	_ = bodies
 	rows, err := c.Query(t.Context(), "SELECT ?", "p", 2, 1.5, true, time.Unix(0, 0), []string{"a"})
 	if err == nil {
@@ -61,7 +61,7 @@ func TestRows(t *testing.T) {
 			t.Error("NaN was decoded")
 		}
 	}
-	c, deletes, bodies = fake(t, header+`["2026-01-02T03:04:05.006Z",7,"x","NaN",[1,2],1]`+"\n"+`[1700000000000,null,"y","Infinity",null,false]`+"\n\n", 0)
+	c, deletes, bodies := fake(t, header+`["2026-01-02T03:04:05.006Z",7,"x","NaN",[1,2],1]`+"\n"+`[1700000000000,null,"y","Infinity",null,false]`+"\n\n", 0)
 	rows, err = c.Query(t.Context(), "SELECT ?", "p", 2, 1.5, true, time.Unix(0, 0).UTC(), []string{"a"}, nil)
 	if err != nil {
 		t.Fatal(err)

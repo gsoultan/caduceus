@@ -6,7 +6,6 @@ import (
 	"crypto/tls"
 	"errors"
 	"fmt"
-	"net"
 	"net/url"
 	"strconv"
 	"strings"
@@ -60,14 +59,6 @@ func (c *Config) Copy() *Config {
 		n.TLS = c.TLS.Clone()
 	}
 	return &n
-}
-
-func (c *Config) address() string {
-	port := c.Port
-	if port == 0 {
-		port = 1521
-	}
-	return net.JoinHostPort(c.Host, strconv.Itoa(port))
 }
 
 // ParseConfig reads a connection URL:

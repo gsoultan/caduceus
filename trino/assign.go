@@ -48,8 +48,7 @@ func Assign(dest, v any) error {
 }
 
 var (
-	timeType  = reflect.TypeFor[time.Time]()
-	bytesType = reflect.TypeFor[[]byte]()
+	timeType = reflect.TypeFor[time.Time]()
 )
 
 func assign(d reflect.Value, v any) error {
