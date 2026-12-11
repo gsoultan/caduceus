@@ -16,7 +16,8 @@ ArangoDB; see [ArangoDB](#arangodb). Package `caduceus/gremlin` is a client for
 Gremlin servers such as JanusGraph and Neptune; see [Gremlin](#gremlin-janusgraph-gremlin-server-and-neptune). Package `caduceus/hive` is a client for
 HiveServer2 and the Spark Thrift Server; see [Hive and Spark SQL](#hive-and-spark-sql). Package `caduceus/druid` is a client for
 Apache Druid; see [Druid](#druid). Package `caduceus/redis` is a client for
-Redis and Redis Stack vector search; see [Redis](#redis). Package `caduceus/qdrant` is a client for
+Redis and Redis Stack vector search; see [Redis](#redis). Package `caduceus/pebble` opens
+an embedded Pebble key-value store, a module of its own; see [Pebble](#pebble). Package `caduceus/qdrant` is a client for
 the Qdrant vector database; see [Qdrant](#qdrant). Package `caduceus/milvus` is a client for
 the Milvus vector database; see [Milvus](#milvus). Package `caduceus/weaviate` is a client for
 the Weaviate vector database; see [Weaviate](#weaviate). Package `caduceus/elastic` is a client for
@@ -1207,6 +1208,43 @@ hits, err := client.KNN(ctx, redis.KNN{
 CI tests against Redis Stack 7.4, Redis 7.4 and Redis 5, which speaks only
 RESP2.
 
+## Pebble
+
+Package `caduceus/pebble` opens a [Pebble](https://github.com/cockroachdb/pebble)
+store, the embedded key-value engine under CockroachDB, behind a connection
+string and a context-first API like the network drivers'. Pebble is a
+dependency, so the package is a module of its own: only a program that imports
+it downloads Pebble, and caduceus itself still requires nothing.
+
+```go
+import "github.com/gsoultan/caduceus/pebble"
+
+db, err := pebble.Open(ctx, "pebble:///var/lib/app/kv?cache_size=256MiB")
+if err != nil {
+	return err
+}
+defer db.Close()
+
+err = db.Set(ctx, []byte("user:1"), []byte("ada"))
+buf, err = db.AppendGet(ctx, buf[:0], []byte("user:1")) // no allocation of its own
+err = db.Scan(ctx, pebble.Range{Prefix: []byte("user:")}, func(k, v []byte) error {
+	return nil // k and v are valid until fn returns
+})
+err = db.Write(ctx, func(b *pebble.Batch) error { // atomic: all or none
+	b.Set([]byte("user:2"), []byte("grace"))
+	return b.Delete([]byte("user:1"))
+})
+```
+
+| | |
+| :--- | :--- |
+| **Open** | `pebble:///abs/dir`, `pebble://rel/dir` or `pebble:rel/dir`, `pebble://?memory=true`; `sync` (true by default; false acknowledges a write before it reaches the disk), `read_only`, `must_exist`, `disable_wal`, `cache_size` and `memtable_size` (with `KiB`, `MiB`, `GiB` …), `max_open_files`, `bloom_bits`, `compression` (`none`, `fastest`, `balanced`, `good`). `Config.Options` sets anything else on Pebble's own `Options` |
+| **Reads** | `Get` (a copy), `AppendGet` into the caller's buffer, `GetFunc` with the value in place, `Has`; `Scan` over a `Range` (bounds, prefix, reverse, limit) with a callback, `ErrStop` to end it; `NewIterator` with `Next`, `Seek`, `Key`, `Value`; `NewSnapshot` for reads of one moment, with the same methods |
+| **Writes** | `Set`, `Delete`, `DeleteRange`; `NewBatch` and `Write` for atomic batches, whose buffer is reused from one `Commit` to the next; `Flush`, `Compact`, `Checkpoint` (an online backup, hard-linked), `Metrics` |
+| **Defaults** | A 64 MiB block cache: Pebble's 8 MiB is less than its memtables reserve from it, so nothing is cached and every read decompresses its blocks again. A 10-bit Bloom filter on every table, zstd on the two lowest levels where most data lives, and the newest table format for a new store (an existing one is not moved). On 200,000 keys across several tables, a read is 6.5 times as fast as on Pebble's defaults (2.3 µs against 15 µs) |
+| **Safety** | What Pebble panics on is an error here: a call after `Close` is `ErrClosed`, a batch past Pebble's 4 GiB limit `ErrTooLarge`, an iterator or batch used after its `Close` does nothing. `Close` waits for the calls in flight, and refuses with `ErrOpenHandles` while an iterator, snapshot or batch is open, since Pebble cannot close under them. A panic in a `Scan`, `GetFunc` or `Write` callback releases what it held. Pebble's disk-health goroutine, which Pebble leaks when `Open` fails, is stopped |
+| **Allocation** | `AppendGet`, `GetFunc`, `Has`, `Set`, `Delete`, forward `Scan`s and a batch's writes and `Commit` allocate nothing of their own (tested). A read that reaches a table costs 16 bytes inside Pebble, as Pebble's own `Get` does. Each call costs a read lock and a context check over calling Pebble directly; the benchmarks run every operation both ways |
+
 ## Qdrant
 
 Package `caduceus/qdrant` is a client for the Qdrant vector database over its
@@ -1497,6 +1535,7 @@ CI tests against Neo4j 5, Neo4j 4.4 and Memgraph.
 | `caduceus/trino` | Trino and PrestoDB: `Client`, `Config` and `ParseConfig`, `Query`, `Exec`, `Rows`, `Type` and `ParseType`, `Literal`, `Assign`, `Error`, over HTTP |
 | `caduceus/neo4j` | Neo4j and Memgraph: `Conn`, `Pool`, `Result`, `Record`, `Tx`, `Config` and `ParseConfig`, `Node`, `Relationship`, `Path` and the temporal and spatial types, Bolt 4.4 and 5.0 to 5.4, PackStream |
 | `caduceus/cdc` | the change data capture interface every database's source implements: `Source`, `Change`, `Position`, `Acker` |
+| `caduceus/pebble` | the embedded Pebble key-value store: `DB`, `Config` and `ParseConfig`, `Range`, `Scan`, `Iterator`, `Snapshot`, `Batch`; a module of its own, on Pebble, so that only a program that asks for it downloads it |
 | `caduceus/gss` | Kerberos login, `wire.Config.NewGSS = gss.New`, and GSSAPI encryption with `gssencmode`; a module of its own, on gokrb5, so that only a program that asks for Kerberos downloads it |
 
 ## Testing
@@ -1517,6 +1556,7 @@ HIVE_URL='hive://127.0.0.1:10000/default' go test -race ./hive/...  # HiveServer
 NEBULA_URL='nebula://root:nebula@127.0.0.1:9669' NEBULA_STORAGE=storaged0:9779 go test -race ./nebula/...  # NebulaGraph
 DRUID_URL='druid://127.0.0.1:8888' go test -race ./druid/...  # Druid
 REDIS_URL='redis://:pass@127.0.0.1:6379' go test -race ./redis/...  # Redis
+(cd pebble && go test -race ./... && go test -bench . -benchmem ./...)  # Pebble, embedded: no server needed
 QDRANT_URL='qdrant://127.0.0.1:6334?api_key=…' go test -race ./qdrant/...  # Qdrant
 MILVUS_URL='milvus://root:Milvus@127.0.0.1:19530' go test -race ./milvus/...  # Milvus
 WEAVIATE_URL='weaviate://key@127.0.0.1:8080' go test -race ./weaviate/...  # Weaviate
