@@ -70,6 +70,14 @@ type Conn struct {
 	// own, while one runs; see abandon.
 	copying   *copyReplies
 	copyTypes []uint32
+
+	// wide holds the values of a row too wide for Rows.inline, for the one
+	// result outside a batch that can be open on the connection at a time, so
+	// a wide result costs no allocation once the connection has seen one as
+	// wide. Rows read nothing more into it, and show nothing of it, once
+	// their exchange has settled, which is before the connection can start
+	// the next.
+	wide [][]byte
 }
 
 // begin opens an exchange guarded by ctx.

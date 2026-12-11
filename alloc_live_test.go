@@ -63,6 +63,31 @@ func TestLiveSteadyStateAllocatesNothing(t *testing.T) {
 		}
 	})
 
+	// A row wider than Rows keeps inline borrows the connection's buffer.
+	t.Run("QueryInto wide", func(t *testing.T) {
+		var rows Rows
+		var got [8]int64
+		const wide = "SELECT 1::int8, 2::int8, 3::int8, 4::int8, 5::int8, 6::int8, 7::int8, 8::int8"
+		run := func() {
+			if err := conn.QueryInto(ctx, &rows, wide); err != nil {
+				t.Fatal(err)
+			}
+			for rows.Next() {
+				if err := rows.Scan(&got[0], &got[1], &got[2], &got[3], &got[4], &got[5], &got[6], &got[7]); err != nil {
+					t.Fatal(err)
+				}
+			}
+			rows.Close()
+			if err := rows.Err(); err != nil || got[7] != 8 {
+				t.Fatalf("got %v, %v", got, err)
+			}
+		}
+		run()
+		if allocs := testing.AllocsPerRun(100, run); allocs != 0 {
+			t.Errorf("%v allocations per wide query, want 0", allocs)
+		}
+	})
+
 	t.Run("Exec", func(t *testing.T) {
 		args := []any{int64(1), "note"}
 		insert := "INSERT INTO " + table + " VALUES ($1, $2)"
