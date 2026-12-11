@@ -61,7 +61,7 @@ type Tx struct {
 	done      bool
 	// release gives a pool's connection back once the transaction is
 	// settled. Only a transaction a Pool began has one.
-	release func()
+	release poolRelease
 }
 
 // Begin starts a transaction with the server's default characteristics.
@@ -196,9 +196,8 @@ func (t *Tx) Commit(ctx context.Context) error {
 
 // released gives a pool's connection back, once the transaction is settled.
 func (t *Tx) released() {
-	if release := t.release; release != nil && t.done {
-		t.release = nil
-		release()
+	if t.done {
+		t.release.give()
 	}
 }
 

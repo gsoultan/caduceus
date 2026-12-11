@@ -48,7 +48,7 @@ type Rows struct {
 	// release gives a pool's connection back once the exchange is settled.
 	// Only rows a Pool opened have one, and it is the last thing settle does:
 	// nothing of the connection is touched after it.
-	release func()
+	release poolRelease
 }
 
 func (c *Rows) init(s *Conn, stmt *statement, inBatch bool) {
@@ -201,9 +201,9 @@ func (c *Rows) settle(err error) {
 	}
 	// Deferred, so that a tracer that panics does not keep a pool's
 	// connection, and its slot, for good.
-	if release := c.release; release != nil {
-		c.release = nil
-		defer release()
+	if release := c.release; release.pool != nil {
+		c.release = poolRelease{}
+		defer release.give()
 	}
 	c.session.traceRowsEnd(c)
 }
