@@ -38,6 +38,10 @@ jobs:
             echo "::error::caduceus must not depend on any module"; exit 1
           fi
       - run: go test -race -count=1 ./... && (cd gss && go test -race -count=1 ./...)
+      # The race detector allocates, so the tests that count allocations skip
+      # under it; run them here without it.
+      - name: Allocation counts
+        run: go test -count=1 -run 'ScanAllocs|TextAliases' ./trino ./druid ./internal/jsontok
       # Pebble is embedded, so its tests need no server; the allocation counts
       # are checked without -race, which drops pooled objects at random.
       - name: Pebble

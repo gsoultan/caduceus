@@ -11,6 +11,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/gsoultan/caduceus/internal/cell"
 	"github.com/gsoultan/caduceus/internal/jsontok"
 )
 
@@ -87,9 +88,18 @@ type Rows struct {
 	types   []*Type
 	// data are the rows of the current page not yet read, as JSON, and
 	// toks the values of the current row.
-	data   [][]byte
-	toks   [][]byte
+	data [][]byte
+	toks [][]byte
+	// cells are the current row's values, decoded by dec as codes say, and
+	// row the same as Values gives them. Once Values is called, boxing is
+	// set and Next fills row for every row; until then, Scan copies from
+	// cells and row is not built.
+	cells  []cell.Cell
+	codes  []code
+	dec    decoder
 	row    []any
+	hasRow bool
+	boxing bool
 	update *int64
 	utype  string
 	state  string
@@ -106,6 +116,7 @@ func (r *Rows) page(resp *response) {
 	if r.columns == nil && resp.Columns != nil {
 		r.columns = resp.Columns
 		r.types = make([]*Type, len(resp.Columns))
+		r.codes = make([]code, len(resp.Columns))
 		for i, col := range resp.Columns {
 			t, err := ParseType(col.Type)
 			if err != nil {
@@ -113,6 +124,7 @@ func (r *Rows) page(resp *response) {
 				t = &Type{Name: col.Type}
 			}
 			r.types[i] = t
+			r.codes[i] = codeOf(t)
 		}
 	}
 	if len(resp.Data) > 0 && string(resp.Data) != "null" {
@@ -186,37 +198,81 @@ func (r *Rows) Next() bool {
 		r.Close()
 		return false
 	}
-	if cap(r.row) < len(toks) {
-		r.row = make([]any, len(toks))
+	if cap(r.cells) < len(toks) {
+		r.cells = make([]cell.Cell, len(toks))
 	}
-	r.row = r.row[:len(toks)]
+	r.cells = r.cells[:len(toks)]
+	r.dec.scratch = r.dec.scratch[:0]
+	r.hasRow = true
 	for i, tok := range toks {
-		value, err := r.types[i].convertJSON(tok)
-		if err != nil {
+		if err := r.dec.decode(&r.cells[i], r.types[i], r.codes[i], tok); err != nil {
 			r.err = fmt.Errorf("trino: column %s: %w", r.columns[i].Name, err)
 			r.Close()
 			return false
 		}
-		r.row[i] = value
+	}
+	if r.boxing {
+		r.box()
 	}
 	return true
 }
 
+// box sets row to the current row's values.
+func (r *Rows) box() {
+	if cap(r.row) < len(r.cells) {
+		r.row = make([]any, len(r.cells))
+	}
+	r.row = r.row[:len(r.cells)]
+	for i := range r.cells {
+		r.row[i] = r.cells[i].Value()
+	}
+}
+
 // Values are the current row's values, converted from their Trino types:
 // see Type.Convert. The slice is reused by Next.
-func (r *Rows) Values() []any { return r.row }
+//
+// The values are boxed into the slice only for a caller that asks for
+// them: once Values is called, Next fills the slice for every row after,
+// which costs an allocation for most values. Scan, which copies into typed
+// destinations, costs none.
+func (r *Rows) Values() []any {
+	if !r.hasRow {
+		return r.row
+	}
+	if !r.boxing {
+		r.boxing = true
+		r.box()
+	}
+	return r.row
+}
 
 // Scan copies the current row into dest, one per column; see Assign for
 // what each can be.
+//
+// A destination of a value's own Go type, such as *int64 for a bigint,
+// *float64 for a double, *string for a varchar, *time.Time for a
+// timestamp, or the sql.Null type of one, is set without boxing the value,
+// so scanning a row allocates nothing but the strings it copies out. A
+// *sql.RawBytes takes a varchar or varbinary into the bytes it already
+// holds, allocating nothing once it has grown; NULL makes it nil.
 func (r *Rows) Scan(dest ...any) error {
-	if r.row == nil {
+	if !r.hasRow {
 		return errors.New("trino: Scan called without a row")
 	}
-	if len(dest) != len(r.row) {
-		return fmt.Errorf("trino: Scan got %d destinations for %d columns", len(dest), len(r.row))
+	if len(dest) != len(r.cells) {
+		return fmt.Errorf("trino: Scan got %d destinations for %d columns", len(dest), len(r.cells))
 	}
 	for i, d := range dest {
-		if err := Assign(d, r.row[i]); err != nil {
+		if r.cells[i].Scan(d) {
+			continue
+		}
+		var v any
+		if r.boxing {
+			v = r.row[i]
+		} else {
+			v = r.cells[i].Value()
+		}
+		if err := Assign(d, v); err != nil {
 			return fmt.Errorf("trino: column %s: %w", r.columns[i].Name, err)
 		}
 	}
