@@ -44,7 +44,7 @@ type BatchResults struct {
 	// the batch has ended.
 	traced context.Context
 	// release gives a pool's connection back once the batch is closed.
-	release func()
+	release poolRelease
 }
 
 // sendWindow writes the next window of a batch sent in parts.
@@ -262,9 +262,9 @@ func (b *BatchResults) Close() error {
 	err := b.close()
 	// Deferred, so that a tracer that panics does not keep a pool's
 	// connection, and its slot, for good.
-	if release := b.release; release != nil {
-		b.release = nil
-		defer release()
+	if release := b.release; release.pool != nil {
+		b.release = poolRelease{}
+		defer release.give()
 	}
 	if ctx := b.traced; ctx != nil {
 		b.traced = nil

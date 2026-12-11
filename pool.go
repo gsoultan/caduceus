@@ -146,7 +146,7 @@ func (p *Pool) Query(ctx context.Context, sql string, args ...any) (*Rows, error
 	if err != nil {
 		return nil, err
 	}
-	rows.release, held = p.once(m), true
+	rows.release, held = poolRelease{p, m}, true
 	return rows, nil
 }
 
@@ -163,7 +163,7 @@ func (p *Pool) QueryRow(ctx context.Context, sql string, args ...any) *Row {
 	if row.err != nil {
 		return row
 	}
-	row.rows.release, held = p.once(m), true
+	row.rows.release, held = poolRelease{p, m}, true
 	return row
 }
 
@@ -180,7 +180,7 @@ func (p *Pool) SendBatch(ctx context.Context, queries []Query) (*BatchResults, e
 	if err != nil {
 		return nil, err
 	}
-	results.release, held = p.once(m), true
+	results.release, held = poolRelease{p, m}, true
 	return results, nil
 }
 
@@ -223,7 +223,7 @@ func (p *Pool) BeginTx(ctx context.Context, options TxOptions) (*Tx, error) {
 	if err != nil {
 		return nil, err
 	}
-	tx.release, held = p.once(m), true
+	tx.release, held = poolRelease{p, m}, true
 	return tx, nil
 }
 
@@ -498,13 +498,22 @@ func (p *Pool) stale(m *pooled, now time.Time) bool {
 	return false
 }
 
-// once makes a release safe to call more than once.
-func (p *Pool) once(m *pooled) func() {
-	var done atomic.Bool
-	return func() {
-		if done.CompareAndSwap(false, true) {
-			p.release(m)
-		}
+// poolRelease is how a connection goes back to its pool, held by the Tx,
+// Rows or BatchResults opened on it until it is settled. The holder hands it
+// over to give, zeroed first, so it goes back once however often the holder
+// is closed; the zero poolRelease, of what was not opened on a Pool, does
+// nothing. A value and not a closure: a transaction or query on a Pool costs
+// no allocation for it.
+type poolRelease struct {
+	pool *Pool
+	m    *pooled
+}
+
+// give gives the connection back and empties r, so a second call does nothing.
+func (r *poolRelease) give() {
+	if p, m := r.pool, r.m; p != nil {
+		*r = poolRelease{}
+		p.release(m)
 	}
 }
 

@@ -1,0 +1,188 @@
+# Copyright (c) 2026 Gembit Soultan Shirazi <gembit.soultan@gmail.com>. All rights reserved.
+
+# Once a week, the checks that take too long for every push, or that find
+# something new without any change to the code:
+#
+#   - the stress test of concurrent transactions on a pool, for ten minutes
+#     under the race detector, with backends killed under it;
+#   - govulncheck on every module, since a vulnerability published this week
+#     in the Go toolchain or standard library needs no commit to appear;
+#   - every fuzz target for ten minutes, where CI gives each one: a buffer
+#     overflow in Go is a read or write past a slice's end, which the runtime
+#     turns into a panic, and a panic is what fuzzing finds;
+#   - the packages that use unsafe, under checkptr=2, which checks every
+#     unsafe.Pointer conversion stays inside the object it came from.
+#
+# A failure on the schedule opens an issue, or comments on the one still open,
+# so it is seen without anyone watching the Actions tab.
+
+name: Weekly
+
+on:
+  schedule:
+    - cron: '17 3 * * 1' # Mondays, 03:17 UTC
+  workflow_dispatch:
+    inputs:
+      stress_duration:
+        description: How long the stress test runs
+        default: 10m
+      fuzz_time:
+        description: How long each fuzz target runs
+        default: 10m
+
+permissions:
+  contents: read
+
+# Named, so that a run's steps get -o pipefail: a test piped into tee fails.
+defaults:
+  run:
+    shell: bash
+
+env:
+  GO_VERSION: '1.27.5'
+
+jobs:
+  stress:
+    name: Stress, PostgreSQL ${{ matrix.postgres }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        postgres: ['16', '18']
+    services:
+      postgres:
+        image: postgres:${{ matrix.postgres }}-alpine
+        env:
+          POSTGRES_PASSWORD: postgres
+        ports: ['5432:5432']
+        options: >-
+          --health-cmd pg_isready --health-interval 2s --health-timeout 5s --health-retries 20
+    env:
+      DATABASE_URL: postgres://postgres:postgres@127.0.0.1:5432/postgres?sslmode=disable
+      STRESS_DURATION: ${{ inputs.stress_duration || '10m' }}
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-go@v6
+        with:
+          go-version: ${{ env.GO_VERSION }}
+      # The race detector, the goroutine leak check of TestMain, and the
+      # allocation test of a pooled transaction, in one run.
+      - name: Stress test, -race
+        run: go test -race -count=1 -timeout=45m -run 'Stress|PoolTxAllocations' -v . 2>&1 | tee stress.log
+      - name: Allocations and time per pooled transaction
+        run: go test -run='^$' -bench=PoolTxParallel -benchtime=5s -benchmem . | tee bench.log
+      - name: Summary
+        if: always()
+        run: |
+          {
+            echo "### PostgreSQL ${{ matrix.postgres }}"
+            echo '```'
+            grep -E 'workers on|committed|heap in use|--- (PASS|FAIL)|unexpected' stress.log || true
+            grep Benchmark bench.log || true
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+  vulncheck:
+    name: govulncheck, ${{ matrix.module }}
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        module: ['.', pebble, gss, benchmarks, tools/saslprep]
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-go@v6
+        with:
+          go-version: ${{ env.GO_VERSION }}
+      - run: go run golang.org/x/vuln/cmd/govulncheck@latest ./...
+        working-directory: ${{ matrix.module }}
+
+  checkptr:
+    name: checkptr, unsafe code
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-go@v6
+        with:
+          go-version: ${{ env.GO_VERSION }}
+      # Every package that imports unsafe, found afresh each week.
+      - name: Tests under checkptr=2
+        run: |
+          pkgs=$(go list -f '{{if .Imports}}{{range .Imports}}{{if eq . "unsafe"}}{{$.ImportPath}}{{end}}{{end}}{{end}}' ./... | sort -u)
+          echo "$pkgs"
+          go test -count=1 -gcflags=all=-d=checkptr=2 $pkgs
+      # The oversized and malformed length tests, which feed lengths past what
+      # a buffer holds, with the race detector's own checkptr on.
+      - name: Oversized and malformed messages
+        run: go test -race -count=1 -run 'Oversiz|Malformed|Truncat|TooLarge|TooLong' ./...
+
+  fuzz-targets:
+    name: List fuzz targets
+    runs-on: ubuntu-latest
+    outputs:
+      targets: ${{ steps.list.outputs.targets }}
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-go@v6
+        with:
+          go-version: ${{ env.GO_VERSION }}
+      # Found afresh each week, so a new target is fuzzed without being added here.
+      - id: list
+        run: |
+          targets=$(go list ./... | while read -r pkg; do
+            go test -list '^Fuzz' "$pkg" | grep '^Fuzz' | while read -r fn; do
+              printf '{"pkg":"%s","fn":"%s"}\n' "$pkg" "$fn"
+            done
+          done | jq -sc .)
+          echo "targets=$targets" >> "$GITHUB_OUTPUT"
+          echo "$targets" | jq length
+
+  fuzz:
+    name: Fuzz ${{ matrix.target.pkg }} ${{ matrix.target.fn }}
+    needs: fuzz-targets
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        target: ${{ fromJSON(needs.fuzz-targets.outputs.targets) }}
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-go@v6
+        with:
+          go-version: ${{ env.GO_VERSION }}
+      - name: Fuzz
+        env:
+          PKG: ${{ matrix.target.pkg }}
+          FN: ${{ matrix.target.fn }}
+          FUZZ_TIME: ${{ inputs.fuzz_time || '10m' }}
+        run: go test -run='^$' -fuzz="^$FN\$" -fuzztime="$FUZZ_TIME" "$PKG"
+      # The input that failed, to add to testdata/fuzz once the bug is fixed.
+      - name: Keep the failing input
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: fuzz-${{ matrix.target.fn }}-${{ strategy.job-index }}
+          path: '**/testdata/fuzz/${{ matrix.target.fn }}/**'
+          if-no-files-found: ignore
+
+  report:
+    name: Open an issue on failure
+    needs: [stress, vulncheck, checkptr, fuzz]
+    if: failure() && github.event_name == 'schedule'
+    runs-on: ubuntu-latest
+    permissions:
+      issues: write
+    steps:
+      - env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RUN: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          title="Weekly checks failed"
+          open=$(gh issue list -R "$GITHUB_REPOSITORY" --state open --search "in:title \"$title\"" --json number --jq '.[0].number')
+          if [ -n "$open" ]; then
+            gh issue comment "$open" -R "$GITHUB_REPOSITORY" --body "Failed again: $RUN"
+          else
+            gh issue create -R "$GITHUB_REPOSITORY" --title "$title" --body "The weekly stress, vulnerability, checkptr or fuzz run failed: $RUN"
+          fi
